@@ -170,11 +170,18 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
             )
           : await fetch(`${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`, {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                ...(env.LOCAL_LLM_API_KEY
+                  ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
+                  : {}),
+              },
               body: JSON.stringify({
                 model: env.LOCAL_LLM_MODEL,
                 stream: true,
-                temperature: 0.2,
+                temperature: 0.6,
+                max_completion_tokens: 2048,
+                top_p: 0.95,
                 messages: chatMessages,
               }),
             });
@@ -356,11 +363,17 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
             )
           : await fetch(`${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`, {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                ...(env.LOCAL_LLM_API_KEY
+                  ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
+                  : {}),
+              },
               body: JSON.stringify({
                 model: env.LOCAL_LLM_MODEL,
                 stream: false,
                 temperature: 0.1,
+                max_completion_tokens: 2048,
                 messages: [
                   {
                     role: "system",

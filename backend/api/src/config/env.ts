@@ -17,6 +17,7 @@ const envSchema = z.object({
   AI_SERVICE_TOKEN: z.string().optional(),
   LOCAL_LLM_URL: z.string().url().optional(),
   LOCAL_LLM_MODEL: z.string().default("qwen3.5:4b"),
+  LOCAL_LLM_API_KEY: z.string().optional(),
   S3_BUCKET: z.string().default("clearport-trade-documents"),
   S3_REGION: z.string().default("ap-southeast-1"),
   GOOGLE_CLIENT_ID: z.string().optional(),
