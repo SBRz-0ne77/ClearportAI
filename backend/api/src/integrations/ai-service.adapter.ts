@@ -17,6 +17,7 @@ async function* streamHttpLines(params: {
     port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
     path: `${parsed.pathname}${parsed.search}`,
     method: "POST",
+    agent: false,
     headers: {
       ...params.headers,
       "Content-Length": Buffer.byteLength(params.body).toString(),
@@ -67,6 +68,7 @@ async function postHttpJson(params: {
     port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
     path: `${parsed.pathname}${parsed.search}`,
     method: "POST",
+    agent: false,
     headers: {
       ...params.headers,
       "Content-Length": Buffer.byteLength(params.body).toString(),
