@@ -2,13 +2,11 @@ import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { env } from "../config/env.js";
 import { logger } from "../lib/logger.js";
+import { isDatabaseEnabled } from "../lib/prisma.js";
 import { AUDIT_PIPELINE_STEPS, store } from "../repositories/store.js";
+import { processAuditJob, type AuditJobPayload } from "../workers/audit.processor.js";
 
-export interface AuditJobPayload {
-  auditId: string;
-  organizationId: string;
-  shipmentId: string;
-}
+export type { AuditJobPayload };
 
 class ClearPortJobQueue {
   private bullQueue: Queue | null = null;
@@ -37,7 +35,16 @@ class ClearPortJobQueue {
       return;
     }
 
-    // Standalone local dev async worker progression (idempotent & deterministic)
+    // Free-tier / single-node mode with PostgreSQL (e.g. AWS EC2 + Neon without Redis):
+    // Run the real Prisma + LLM audit processor asynchronously in-process.
+    if (isDatabaseEnabled()) {
+      void processAuditJob(payload).catch((err) => {
+        logger.error({ err, auditId: payload.auditId }, "In-process audit job failed");
+      });
+      return;
+    }
+
+    // Standalone in-memory dev/test progression
     const audit = store.audits.get(payload.auditId);
     if (!audit) return;
 
