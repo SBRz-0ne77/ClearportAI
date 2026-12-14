@@ -1,0 +1,106 @@
+import { Router } from "express";
+import { approveAuditSchema, createAuditSchema } from "@clearport/contracts";
+import { notFound } from "../../lib/http-error.js";
+import { sendSuccess } from "../../lib/response.js";
+import {
+  requireAuth,
+  requireRole,
+  resolveReadOrgId,
+  verifyCsrf,
+} from "../../middleware/auth.js";
+import { validateBody } from "../../middleware/validate.js";
+import { jobQueue } from "../../queues/job-queue.js";
+import { authRepo } from "../../repositories/auth.repo.js";
+import { tradeRepo } from "../../repositories/trade.repo.js";
+
+export const complianceRouter = Router();
+
+complianceRouter.post("/", validateBody(createAuditSchema), async (req, res) => {
+  const orgId = await resolveReadOrgId(req);
+  if (!orgId) throw notFound("Organization not found.");
+  const targetId = req.body.shipmentId;
+
+  const created = await tradeRepo.createOrQueueAudit(orgId, targetId, req.body.files);
+  if (!created) {
+    throw notFound(`Shipment '${targetId ?? "default"}' not found.`);
+  }
+
+  await jobQueue.enqueueAudit({
+    auditId: created.dbAuditId,
+    organizationId: orgId,
+    shipmentId: created.dbShipmentId,
+  });
+
+  await authRepo.recordAuditLog({
+    organizationId: orgId,
+    actorEmail: req.sessionUser?.email ?? "demo@meghnaapparels.com",
+    action: "AUDIT_STARTED",
+    resource: `audit:${created.audit.id}`,
+    requestId: req.requestId ?? "unknown",
+    metadata: { fileCount: req.body.files.length },
+  });
+
+  sendSuccess(req, res, { audit: created.audit }, 201);
+});
+
+complianceRouter.get("/:id", async (req, res) => {
+  const orgId = await resolveReadOrgId(req);
+  const id = req.params.id ?? "";
+  if (!orgId) throw notFound(`Audit '${id}' not found in your organization.`);
+  const audit = await tradeRepo.getAudit(orgId, id);
+  if (!audit) {
+    throw notFound(`Audit '${id}' not found in your organization.`);
+  }
+  sendSuccess(req, res, { audit });
+});
+
+complianceRouter.get("/:id/status", async (req, res) => {
+  const orgId = await resolveReadOrgId(req);
+  const id = req.params.id ?? "";
+  if (!orgId) throw notFound(`Audit '${id}' not found.`);
+  const audit = await tradeRepo.getAudit(orgId, id);
+  if (!audit) throw notFound(`Audit '${id}' not found.`);
+
+  sendSuccess(req, res, {
+    id: audit.id,
+    status: audit.status,
+    stepIndex: audit.stepIndex,
+    steps: audit.steps,
+  });
+});
+
+complianceRouter.post("/:id/corrected-draft", async (req, res) => {
+  const orgId = await resolveReadOrgId(req);
+  const id = req.params.id ?? "";
+  if (!orgId) throw notFound(`Audit '${id}' not found.`);
+  const audit = await tradeRepo.applyCorrectedDraft(orgId, id);
+  if (!audit) {
+    throw notFound(`Audit '${id}' not found.`);
+  }
+  sendSuccess(req, res, { audit });
+});
+
+complianceRouter.post(
+  "/:id/approve",
+  requireAuth,
+  verifyCsrf,
+  requireRole("owner", "admin", "operator"),
+  validateBody(approveAuditSchema),
+  async (req, res) => {
+    const orgId = req.sessionUser!.organizationId;
+    const id = String(req.params.id ?? "");
+    const audit = await tradeRepo.approveAudit(orgId, id);
+    if (!audit) throw notFound(`Audit '${id}' not found.`);
+
+    await authRepo.recordAuditLog({
+      organizationId: orgId,
+      actorEmail: req.sessionUser!.email,
+      action: "AUDIT_HUMAN_APPROVED",
+      resource: `audit:${audit.id}`,
+      requestId: req.requestId ?? "unknown",
+      metadata: { approvalNote: req.body.approvalNote ?? null },
+    });
+
+    sendSuccess(req, res, { audit });
+  },
+);

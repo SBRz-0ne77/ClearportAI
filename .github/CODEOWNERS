@@ -1,0 +1,8 @@
+# ClearPort AI — Default Code Owners
+# Team Lead (@SBRz-0ne77) reviews all PRs into protected branches
+* @SBRz-0ne77
+/.github/ @SBRz-0ne77
+/backend/ @SBRz-0ne77
+/frontend/ @SBRz-0ne77
+/chatbot/ @SBRz-0ne77
+/docker-compose.yml @SBRz-0ne77

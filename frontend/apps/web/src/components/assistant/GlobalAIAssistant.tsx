@@ -1,0 +1,397 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  Bot,
+  Calculator,
+  FileCheck2,
+  Gauge,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  ScanBarcode,
+  SendHorizonal,
+  Sparkles,
+  X,
+} from "lucide-react";
+import type { AgentId, AgentMetaDto, AiChatMessage } from "@clearport/contracts";
+import { streamAiChat } from "@/lib/api-client";
+import { useAssistantStore } from "@/stores/use-assistant-store";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+
+const AGENTS: AgentMetaDto[] = [
+  {
+    id: "lc-auditor",
+    name: "L/C Auditor",
+    shortName: "L/C Auditor",
+    role: "Checks invoices, packing lists and B/Ls against your Letter of Credit and UCP 600.",
+    prompts: [
+      'My L/C Field 45A says "MEN\'S 100% COTTON KNITTED POLO SHIRTS" but the invoice says "Mens cotton polo shirts, knitted". Will the bank reject it? Rewrite the invoice line.',
+      "Packing list gross weight is 4,820 kg but the B/L shows 4,280 kg. Which UCP 600 article applies and what should I fix?",
+    ],
+  },
+  {
+    id: "hs-classifier",
+    name: "HS Tariff Classifier",
+    shortName: "HS Tariff",
+    role: "Finds the right 8-digit Bangladesh HS code and flags customs hold risks.",
+    prompts: [
+      "Classify men's collared knitted cotton polo shirts. We declared 6109.10.00 — is that a risk at Chattogram?",
+      "What HS code should I use for leather wallets made from cowhide?",
+    ],
+  },
+  {
+    id: "port-forecaster",
+    name: "Port Delay Forecaster",
+    shortName: "Port Delay",
+    role: "Estimates demurrage and late-shipment risk at Chattogram, Mongla and Dhaka Airport.",
+    prompts: [
+      "Vessel ETA Nov 24 at Chattogram outer anchorage, yard congestion 38,000 TEUs, 4-day free time, L/C latest shipment Nov 29. What's the demurrage probability?",
+      "Is Mongla a safer port than Chattogram this week for a 40ft container?",
+    ],
+  },
+  {
+    id: "cost-optimizer",
+    name: "Cost Optimizer",
+    shortName: "Optimizer",
+    role: "Compares amendments, re-routing and haulage options and writes a decision summary.",
+    prompts: [
+      "Compare paying a $120 L/C amendment fee and delaying 4 days vs expedited covered-van drayage to Chattogram ICD. Write a decision summary for my head of supply chain.",
+      "Should I consolidate two partial shipments into one container to save cost?",
+    ],
+  },
+];
+
+const agentIcons: Record<AgentId, typeof FileCheck2> = {
+  "lc-auditor": FileCheck2,
+  "hs-classifier": ScanBarcode,
+  "port-forecaster": Gauge,
+  "cost-optimizer": Calculator,
+};
+
+function getRouteContext(pathname: string): { label: string; defaultAgent: AgentId; shipmentId?: string } {
+  if (pathname === "/") return { label: "ClearPort AI Overview", defaultAgent: "lc-auditor" };
+  if (pathname.startsWith("/dashboard")) return { label: "Operations Dashboard", defaultAgent: "lc-auditor" };
+  if (pathname.startsWith("/audit/new")) return { label: "New Document Audit", defaultAgent: "lc-auditor" };
+  if (pathname.startsWith("/audit/")) {
+    const id = pathname.replace("/audit/", "");
+    return { label: `Audit ${id} · UCP 600 & HS`, defaultAgent: "lc-auditor", shipmentId: id };
+  }
+  if (pathname.startsWith("/forecast")) return { label: "Port Delay Forecast · Chattogram", defaultAgent: "port-forecaster" };
+  if (pathname.startsWith("/optimize")) return { label: "Cost Optimizer · SHP-2411", defaultAgent: "cost-optimizer", shipmentId: "SHP-2411" };
+  if (pathname.startsWith("/shipments")) return { label: "Shipments Ledger", defaultAgent: "lc-auditor" };
+  return { label: "ClearPort Workspace", defaultAgent: "lc-auditor" };
+}
+
+export function GlobalAIAssistant() {
+  const pathname = usePathname();
+  const routeCtx = getRouteContext(pathname);
+
+  const {
+    isOpen,
+    expanded,
+    activeAgent,
+    userPinnedAgent,
+    customContext,
+    shipmentId,
+    pendingPrompt,
+    threads,
+    open,
+    close,
+    toggle,
+    toggleExpanded,
+    setActiveAgent,
+    clearCustomContext,
+    consumePendingPrompt,
+    setThread,
+    resetThread,
+  } = useAssistantStore();
+
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const endRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  const agent = AGENTS.find((a) => a.id === activeAgent) ?? AGENTS[0]!;
+  const Icon = agentIcons[agent.id];
+  const messages = threads[agent.id] ?? [];
+
+  // Auto-align recommended agent on navigation if user didn't explicitly pin one
+  useEffect(() => {
+    if (!userPinnedAgent) {
+      setActiveAgent(routeCtx.defaultAgent, false);
+    }
+    clearCustomContext();
+  }, [pathname, routeCtx.defaultAgent, userPinnedAgent, setActiveAgent, clearCustomContext]);
+
+  // Global Cmd/Ctrl+K shortcut & Escape close
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        toggle();
+      } else if (e.key === "Escape" && isOpen) {
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, toggle, close]);
+
+  // Consume any contextual prefill prompt
+  useEffect(() => {
+    if (pendingPrompt) {
+      setInput(pendingPrompt);
+      consumePendingPrompt();
+      inputRef.current?.focus();
+    }
+  }, [pendingPrompt, consumePendingPrompt]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView?.({ block: "end" });
+  }, [messages, isOpen]);
+
+  async function send(text: string) {
+    if (!text.trim() || busy) return;
+    const next: AiChatMessage[] = [...messages, { role: "user", content: text.trim() }];
+    setThread(agent.id, [...next, { role: "assistant", content: "" }]);
+    setInput("");
+    setBusy(true);
+
+    try {
+      await streamAiChat(
+        {
+          agentId: agent.id,
+          messages: next,
+          context: {
+            route: pathname,
+            shipmentId: shipmentId ?? routeCtx.shipmentId,
+            label: customContext ?? routeCtx.label,
+          },
+        },
+        (accumulated) => {
+          setThread(agent.id, [...next, { role: "assistant", content: accumulated }]);
+        },
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not reach Express AI Gateway.";
+      setThread(agent.id, [...next, { role: "assistant", content: `_${msg}_` }]);
+    } finally {
+      setBusy(false);
+      inputRef.current?.focus();
+    }
+  }
+
+  return (
+    <>
+      {/* Always-on floating bottom-right ClearPort AI launcher pill across every page */}
+      {!isOpen && (
+        <button
+          type="button"
+          onClick={() => open()}
+          aria-label="Open ClearPort AI Assistant"
+          className="group fixed bottom-5 right-5 z-50 flex items-center gap-2.5 rounded-full border border-accent/40 bg-ink px-4 py-3 text-sm font-medium text-ink-foreground shadow-signal transition-all hover:scale-[1.02] hover:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <span className="relative flex size-7 items-center justify-center rounded-full bg-accent text-accent-foreground">
+            <Bot className="size-4" />
+            <span className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-success ring-2 ring-ink" />
+          </span>
+          <span className="font-display font-semibold tracking-tight">ClearPort AI</span>
+          <span className="hidden rounded bg-ink-foreground/10 px-1.5 py-0.5 font-mono text-[10px] text-ink-foreground/75 sm:inline">
+            ⌘K
+          </span>
+        </button>
+      )}
+
+      {/* Persistent Floating / Expandable Maritime Drawer */}
+      {isOpen && (
+        <div
+          role="dialog"
+          aria-label="ClearPort AI Assistant"
+          className={cn(
+            "fixed z-50 flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl transition-all",
+            expanded
+              ? "bottom-3 right-3 top-3 w-[min(560px,calc(100vw-1.5rem))]"
+              : "bottom-5 right-5 h-[min(640px,calc(100vh-3rem))] w-[min(430px,calc(100vw-1.5rem))]",
+          )}
+        >
+          {/* Header */}
+          <div className="bg-ink-gradient px-4 py-3 text-ink-foreground">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="grid size-8 shrink-0 place-items-center rounded-md bg-accent/20 text-accent">
+                  <Icon className="size-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 font-display text-sm font-semibold">
+                    ClearPort AI
+                    <span className="inline-block size-1.5 rounded-full bg-success" />
+                  </p>
+                  <p className="truncate text-[11px] opacity-75">{agent.name} · Always-on trade co-pilot</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 text-ink-foreground/80 hover:bg-ink-foreground/10 hover:text-ink-foreground"
+                  title={expanded ? "Compact panel" : "Expand panel"}
+                  onClick={toggleExpanded}
+                >
+                  {expanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 text-ink-foreground/80 hover:bg-ink-foreground/10 hover:text-ink-foreground"
+                  title="New conversation"
+                  onClick={() => resetThread(agent.id)}
+                  disabled={busy}
+                >
+                  <RotateCcw className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 text-ink-foreground/80 hover:bg-ink-foreground/10 hover:text-ink-foreground"
+                  title="Close (Esc)"
+                  onClick={close}
+                >
+                  <X className="size-4" />
+                </Button>
+              </div>
+            </div>
+
+            {/* 4-Agent Switcher Pills */}
+            <div className="mt-3 flex gap-1.5 overflow-x-auto pb-0.5">
+              {AGENTS.map((a) => {
+                const TabIcon = agentIcons[a.id];
+                const active = a.id === agent.id;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => setActiveAgent(a.id, true)}
+                    className={cn(
+                      "flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                      active
+                        ? "bg-accent text-accent-foreground"
+                        : "bg-ink-foreground/10 text-ink-foreground/80 hover:bg-ink-foreground/15 hover:text-ink-foreground",
+                    )}
+                  >
+                    <TabIcon className="size-3" />
+                    {a.shortName}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Context Strip (shown only when a specific shipment or custom context is active) */}
+          {customContext && (
+            <div className="flex items-center justify-between gap-2 border-b bg-muted/50 px-3.5 py-1.5 text-xs">
+              <span className="flex min-w-0 items-center gap-1.5 truncate font-mono text-[11px] text-muted-foreground">
+                <Sparkles className="size-3 shrink-0 text-accent" />
+                <span className="truncate">{customContext}</span>
+              </span>
+              <button
+                type="button"
+                onClick={clearCustomContext}
+                className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
+          {/* Messages */}
+          <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
+            {messages.length === 0 && (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">{agent.role}</p>
+                <p className="pt-1 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
+                  Quick prompts
+                </p>
+                {agent.prompts.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => void send(p)}
+                    className="block w-full rounded-md border bg-background/60 p-2.5 text-left text-xs leading-relaxed transition-colors hover:border-accent hover:bg-muted"
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+            )}
+            {messages.map((m, i) =>
+              m.role === "user" ? (
+                <div
+                  key={i}
+                  className="ml-auto max-w-[85%] rounded-lg bg-primary px-3.5 py-2 text-xs leading-relaxed text-primary-foreground"
+                >
+                  {m.content}
+                </div>
+              ) : (
+                <div
+                  key={i}
+                  className="prose prose-sm max-w-none rounded-lg border bg-background/60 p-3 text-xs leading-relaxed [&_h3]:mt-2 [&_h3]:text-xs [&_h3]:font-semibold [&_li]:ml-4 [&_ol]:list-decimal [&_p]:my-1.5 [&_table]:my-2 [&_table]:w-full [&_table]:text-[11px] [&_td]:border [&_td]:p-1.5 [&_th]:border [&_th]:bg-muted/60 [&_th]:p-1.5 [&_ul]:list-disc"
+                >
+                  {m.content ? (
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
+                  ) : (
+                    <span className="flex items-center gap-2 text-muted-foreground">
+                      <Loader2 className="size-3.5 animate-spin text-accent" /> {agent.name} is analyzing…
+                    </span>
+                  )}
+                </div>
+              ),
+            )}
+            <div ref={endRef} />
+          </div>
+
+          {/* Input */}
+          <form
+            className="border-t bg-card p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send(input);
+            }}
+          >
+            <div className="flex gap-2">
+              <Textarea
+                ref={inputRef}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                rows={2}
+                placeholder={`Ask ${agent.name} anything…`}
+                className="min-h-0 resize-none text-xs"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void send(input);
+                  }
+                }}
+              />
+              <Button type="submit" size="icon" className="size-11 shrink-0" disabled={busy || !input.trim()}>
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <SendHorizonal className="size-4" />}
+              </Button>
+            </div>
+            <p className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+              <span>ClearPort AI · Trade &amp; logistics assistant</span>
+            </p>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}

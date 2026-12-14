@@ -1,0 +1,26 @@
+{
+  "name": "clearport-ai",
+  "private": true,
+  "workspaces": [
+    "frontend/packages/*",
+    "frontend/apps/*",
+    "backend/api"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,magenta \"npm run dev --workspace=@clearport/api\" \"npm run dev --workspace=@clearport/web\"",
+    "dev:api": "npm run dev --workspace=@clearport/api",
+    "dev:worker": "npm run worker --workspace=@clearport/api",
+    "dev:web": "npm run dev --workspace=@clearport/web",
+    "build": "npm run build --workspace=@clearport/contracts && npm run build --workspace=@clearport/api && npm run build --workspace=@clearport/web",
+    "typecheck": "npm run typecheck --workspace=@clearport/contracts && npm run typecheck --workspace=@clearport/api && npm run typecheck --workspace=@clearport/web",
+    "test": "npm run test --workspace=@clearport/api && npm run test --workspace=@clearport/web",
+    "test:api": "npm run test --workspace=@clearport/api",
+    "test:web": "npm run test --workspace=@clearport/web",
+    "lint": "npm run lint --workspace=@clearport/api && npm run lint --workspace=@clearport/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3"
+  }
+}

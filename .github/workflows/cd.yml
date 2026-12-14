@@ -1,0 +1,70 @@
+name: ClearPort AI — AWS CD
+
+on:
+  push:
+    branches: [master, staging]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target AWS deployment environment"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - production
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy-aws:
+    name: Build & Deploy to AWS ECR / ECS
+    runs-on: ubuntu-latest
+    # Enable by setting repository variable AWS_DEPLOY_ENABLED=true once AWS secrets are configured
+    if: vars.AWS_DEPLOY_ENABLED == 'true'
+    environment: ${{ github.ref == 'refs/heads/master' && 'production' || 'staging' }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-1' }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push container images (API, Web, AI Service)
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -f backend/api/Dockerfile -t $ECR_REGISTRY/clearport-api:$IMAGE_TAG -t $ECR_REGISTRY/clearport-api:latest .
+          docker push $ECR_REGISTRY/clearport-api:$IMAGE_TAG
+          docker push $ECR_REGISTRY/clearport-api:latest
+
+          docker build -f frontend/apps/web/Dockerfile -t $ECR_REGISTRY/clearport-web:$IMAGE_TAG -t $ECR_REGISTRY/clearport-web:latest .
+          docker push $ECR_REGISTRY/clearport-web:$IMAGE_TAG
+          docker push $ECR_REGISTRY/clearport-web:latest
+
+          docker build -f chatbot/services/ai/Dockerfile -t $ECR_REGISTRY/clearport-ai:$IMAGE_TAG -t $ECR_REGISTRY/clearport-ai:latest ./chatbot/services/ai
+          docker push $ECR_REGISTRY/clearport-ai:$IMAGE_TAG
+          docker push $ECR_REGISTRY/clearport-ai:latest
+
+      - name: Trigger ECS service rolling deployments
+        env:
+          ECS_CLUSTER: ${{ vars.AWS_ECS_CLUSTER || 'clearport-cluster' }}
+        run: |
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service clearport-api --force-new-deployment
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service clearport-worker --force-new-deployment
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service clearport-ai --force-new-deployment
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service clearport-web --force-new-deployment

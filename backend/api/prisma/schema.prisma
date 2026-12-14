@@ -1,0 +1,262 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgvector(map: "vector"), pgcrypto]
+}
+
+enum OrgRole {
+  owner
+  admin
+  operator
+  viewer
+}
+
+enum RiskLevel {
+  high
+  medium
+  low
+}
+
+enum DocumentType {
+  letter_of_credit
+  commercial_invoice
+  packing_list
+  bill_of_lading
+  certificate_of_origin
+  shipping_bill
+  other
+}
+
+enum ExtractionStatus {
+  pending
+  processing
+  completed
+  failed
+}
+
+enum JobStatus {
+  queued
+  processing
+  completed
+  failed
+  needs_review
+}
+
+model Organization {
+  id          String                   @id @default(uuid()) @db.Uuid
+  name        String
+  createdAt   DateTime                 @default(now())
+  updatedAt   DateTime                 @updatedAt
+  memberships OrganizationMembership[]
+  shipments   Shipment[]
+  documents   TradeDocument[]
+  audits      DocumentAudit[]
+  chunks      DocumentChunk[]
+  jobs        BackgroundJob[]
+  auditLogs   AuditLog[]
+}
+
+model User {
+  id           String                   @id @default(uuid()) @db.Uuid
+  email        String                   @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+  sessions     Session[]
+  memberships  OrganizationMembership[]
+}
+
+model Session {
+  id             String   @id @default(uuid()) @db.Uuid
+  tokenHash      String   @unique
+  csrfToken      String
+  userId         String   @db.Uuid
+  organizationId String   @db.Uuid
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model OrganizationMembership {
+  organizationId String       @db.Uuid
+  userId         String       @db.Uuid
+  role           OrgRole      @default(operator)
+  status         String       @default("active")
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, userId])
+}
+
+model Shipment {
+  id                   String          @id @default(uuid()) @db.Uuid
+  organizationId       String          @db.Uuid
+  shipmentReference    String
+  buyer                String
+  product              String
+  port                 String
+  eta                  String
+  lcExpiry             String
+  docsSummary          String          @default("Pending")
+  risk                 RiskLevel       @default(low)
+  demurrageProbability Int             @default(10)
+  valueUsd             Decimal         @db.Decimal(14, 2)
+  freeStorageDays      Int             @default(4)
+  status               String          @default("active")
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  organization         Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  documents            TradeDocument[]
+  audits               DocumentAudit[]
+
+  @@unique([organizationId, shipmentReference])
+  @@index([organizationId, createdAt(sort: Desc)])
+}
+
+model TradeDocument {
+  id               String           @id @default(uuid()) @db.Uuid
+  organizationId   String           @db.Uuid
+  shipmentId       String           @db.Uuid
+  documentType     DocumentType
+  fileName         String
+  mimeType         String
+  fileSizeBytes    Int
+  storageBucket    String           @default("clearport-trade-documents")
+  storageKey       String
+  extractionStatus ExtractionStatus @default(pending)
+  metadata         Json             @default("{}")
+  createdAt        DateTime         @default(now())
+  organization     Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  shipment         Shipment         @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  chunks           DocumentChunk[]
+
+  @@index([shipmentId, createdAt(sort: Desc)])
+}
+
+model DocumentChunk {
+  id             String                      @id @default(uuid()) @db.Uuid
+  organizationId String                      @db.Uuid
+  documentId     String                      @db.Uuid
+  chunkIndex     Int
+  content        String
+  accessLabel    String                      @default("org_internal")
+  embedding      Unsupported("vector(768)")?
+  createdAt      DateTime                    @default(now())
+  organization   Organization                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  document       TradeDocument               @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, documentId])
+}
+
+model DocumentAudit {
+  id                         String             @id @default(uuid()) @db.Uuid
+  organizationId             String             @db.Uuid
+  shipmentId                 String             @db.Uuid
+  status                     JobStatus          @default(queued)
+  lcField45A                 String
+  invoiceDescription         String
+  correctedInvoiceDesc       String
+  correctedDraftApplied      Boolean            @default(false)
+  humanApproved              Boolean            @default(false)
+  approvedAt                 DateTime?
+  auditDurationSeconds       Int                @default(38)
+  estimatedFeesAvoidedUsd    Int                @default(360)
+  createdAt                  DateTime           @default(now())
+  organization               Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  shipment                   Shipment           @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  discrepancies              AuditDiscrepancy[]
+  hsClassifications          HsClassification[]
+
+  @@index([organizationId, shipmentId])
+}
+
+model AuditDiscrepancy {
+  id         String        @id @default(uuid()) @db.Uuid
+  auditId    String        @db.Uuid
+  severity   RiskLevel
+  document   String
+  rule       String
+  field      String
+  found      String
+  expected   String
+  fix        String
+  resolved   Boolean       @default(false)
+  audit      DocumentAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
+}
+
+model HsClassification {
+  id        String        @id @default(uuid()) @db.Uuid
+  auditId   String        @db.Uuid
+  item      String
+  declared  String
+  suggested String
+  status    String
+  ruling    String
+  audit     DocumentAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
+}
+
+model HsTariffRule {
+  id              String   @id @default(uuid()) @db.Uuid
+  countryCode     String   @default("BD") @db.Char(2)
+  hsCode          String   @db.VarChar(8)
+  description     String
+  technicalNotes  String?
+  scheduleVersion String
+  createdAt       DateTime @default(now())
+
+  @@index([countryCode, hsCode])
+}
+
+model PortSnapshot {
+  id                String   @id @default(uuid()) @db.Uuid
+  portName          String
+  yardOccupancyTeu  Int
+  yardCapacityTeu   Int
+  vesselsWaiting    Int
+  freeStorageDays   Int      @default(4)
+  avgTurnaroundDays Decimal  @db.Decimal(6, 2)
+  snapshotAt        DateTime @default(now())
+
+  @@index([portName, snapshotAt(sort: Desc)])
+}
+
+model BackgroundJob {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  queueName      String
+  jobType        String
+  status         JobStatus    @default(queued)
+  payload        Json         @default("{}")
+  result         Json?
+  errorMessage   String?
+  attempts       Int          @default(0)
+  createdAt      DateTime     @default(now())
+  finishedAt     DateTime?
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, status])
+}
+
+model AuditLog {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  actorEmail     String
+  action         String
+  resource       String
+  requestId      String
+  metadata       Json         @default("{}")
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt(sort: Desc)])
+}
