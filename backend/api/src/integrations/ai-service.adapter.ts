@@ -1,6 +1,93 @@
+import http from "node:http";
+import https from "node:https";
 import type { AiChatRequest } from "@clearport/contracts";
 import { env } from "../config/env.js";
 import { logger } from "../lib/logger.js";
+
+async function* streamHttpLines(params: {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+}): AsyncIterable<{ status: number; retryAfter?: string; line?: string }> {
+  const parsed = new URL(params.url);
+  const mod = parsed.protocol === "https:" ? https : http;
+  const reqOpts: https.RequestOptions = {
+    protocol: parsed.protocol,
+    hostname: parsed.hostname,
+    port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+    path: `${parsed.pathname}${parsed.search}`,
+    method: "POST",
+    headers: {
+      ...params.headers,
+      "Content-Length": Buffer.byteLength(params.body).toString(),
+    },
+    ...(parsed.protocol === "https:" ? { family: 4 } : {}),
+  };
+
+  const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+    const req = mod.request(reqOpts, resolve);
+    req.setTimeout(45_000, () => req.destroy(new Error("LLM request timed out")));
+    req.on("error", reject);
+    req.write(params.body);
+    req.end();
+  });
+
+  const status = res.statusCode ?? 500;
+  if (status < 200 || status >= 300) {
+    res.resume();
+    const ra = res.headers["retry-after"];
+    yield { status, retryAfter: Array.isArray(ra) ? ra[0] : ra };
+    return;
+  }
+
+  let buffer = "";
+  for await (const chunk of res) {
+    buffer += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      yield { status, line };
+    }
+  }
+  if (buffer.trim()) {
+    yield { status, line: buffer };
+  }
+}
+
+async function postHttpJson(params: {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+}): Promise<{ status: number; text: string }> {
+  const parsed = new URL(params.url);
+  const mod = parsed.protocol === "https:" ? https : http;
+  const reqOpts: https.RequestOptions = {
+    protocol: parsed.protocol,
+    hostname: parsed.hostname,
+    port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+    path: `${parsed.pathname}${parsed.search}`,
+    method: "POST",
+    headers: {
+      ...params.headers,
+      "Content-Length": Buffer.byteLength(params.body).toString(),
+    },
+    ...(parsed.protocol === "https:" ? { family: 4 } : {}),
+  };
+
+  return new Promise((resolve, reject) => {
+    const req = mod.request(reqOpts, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => {
+        resolve({ status: res.statusCode ?? 500, text: Buffer.concat(chunks).toString("utf8") });
+      });
+    });
+    req.setTimeout(45_000, () => req.destroy(new Error("LLM request timed out")));
+    req.on("error", reject);
+    req.write(params.body);
+    req.end();
+  });
+}
 
 export interface InternalAiStreamParams {
   organizationId: string;
@@ -145,94 +232,111 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
 
         const isOllama =
           env.LOCAL_LLM_URL.includes(":11434") || env.LOCAL_LLM_URL.includes("ollama");
+        const recentMessages = params.payload.messages.slice(-6);
         const chatMessages = [
           { role: "system", content: systemContent },
-          ...params.payload.messages.map((m) => ({
+          ...recentMessages.map((m) => ({
             role: m.role,
-            content: sanitizeUntrustedPrompt(m.content),
+            content: sanitizeUntrustedPrompt(m.content).slice(0, 3000),
           })),
         ];
 
-        const llmRes = isOllama
-          ? await fetch(
-              `${env.LOCAL_LLM_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  model: env.LOCAL_LLM_MODEL,
-                  stream: true,
-                  think: false,
-                  options: { num_ctx: 4096, temperature: 0.2 },
-                  messages: chatMessages,
-                }),
-              },
-            )
-          : await fetch(`${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(env.LOCAL_LLM_API_KEY
-                  ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
-                  : {}),
-              },
-              body: JSON.stringify({
+        const llmUrl = isOllama
+          ? `${env.LOCAL_LLM_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`
+          : `${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`;
+        const llmHeaders: Record<string, string> = {
+          "Content-Type": "application/json",
+          ...(env.LOCAL_LLM_API_KEY && !isOllama
+            ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
+            : {}),
+        };
+        const llmBody = JSON.stringify(
+          isOllama
+            ? {
+                model: env.LOCAL_LLM_MODEL,
+                stream: true,
+                think: false,
+                options: { num_ctx: 4096, temperature: 0.2 },
+                messages: chatMessages,
+              }
+            : {
                 model: env.LOCAL_LLM_MODEL,
                 stream: true,
                 temperature: 0.6,
-                max_completion_tokens: 2048,
+                max_completion_tokens: 1024,
                 top_p: 0.95,
                 messages: chatMessages,
-              }),
-            });
+              },
+        );
 
-        if (llmRes.ok && llmRes.body) {
-          const reader = llmRes.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() ?? "";
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (!trimmed) continue;
+        let lastStatus = 500;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          let emittedAny = false;
+          let retrySec = 0;
 
-              if (isOllama) {
-                try {
-                  const parsed = JSON.parse(trimmed) as {
-                    message?: { content?: string };
-                    done?: boolean;
-                  };
-                  if (parsed.message?.content) yield parsed.message.content;
-                  if (parsed.done) return;
-                } catch {
-                  // Ignore partial NDJSON lines
-                }
-                continue;
-              }
+          for await (const ev of streamHttpLines({ url: llmUrl, headers: llmHeaders, body: llmBody })) {
+            lastStatus = ev.status;
+            if (ev.status === 429) {
+              retrySec = Math.min(4, Number(ev.retryAfter ?? "2") || 2);
+              break;
+            }
+            if (ev.status < 200 || ev.status >= 300) {
+              break;
+            }
+            const trimmed = (ev.line ?? "").trim();
+            if (!trimmed) continue;
 
-              if (!trimmed.startsWith("data:")) continue;
-              const dataStr = trimmed.slice(5).trim();
-              if (dataStr === "[DONE]") return;
+            if (isOllama) {
               try {
-                const parsed = JSON.parse(dataStr) as {
-                  choices?: Array<{ delta?: { content?: string } }>;
+                const parsed = JSON.parse(trimmed) as {
+                  message?: { content?: string };
+                  done?: boolean;
                 };
-                const token = parsed.choices?.[0]?.delta?.content;
-                if (token) yield token;
+                if (parsed.message?.content) {
+                  emittedAny = true;
+                  yield parsed.message.content;
+                }
+                if (parsed.done) return;
               } catch {
-                // Ignore partial SSE JSON lines
+                // Ignore partial NDJSON
               }
+              continue;
+            }
+
+            if (!trimmed.startsWith("data:")) continue;
+            const dataStr = trimmed.slice(5).trim();
+            if (dataStr === "[DONE]") return;
+            try {
+              const parsed = JSON.parse(dataStr) as {
+                choices?: Array<{ delta?: { content?: string } }>;
+              };
+              const token = parsed.choices?.[0]?.delta?.content;
+              if (token) {
+                emittedAny = true;
+                yield token;
+              }
+            } catch {
+              // Ignore partial SSE
             }
           }
+
+          if (emittedAny || (lastStatus >= 200 && lastStatus < 300)) {
+            return;
+          }
+          if (lastStatus === 429 && attempt === 0) {
+            await new Promise((r) => setTimeout(r, retrySec * 1000));
+            continue;
+          }
+          break;
+        }
+
+        if (lastStatus === 429) {
+          yield "The AI provider is temporarily rate-limited (429). Please wait a few seconds and send your message again.";
           return;
         }
 
         logger.warn(
-          { status: llmRes.status, requestId: params.requestId },
+          { status: lastStatus, requestId: params.requestId },
           "Local LLM endpoint returned non-OK — falling back to deterministic adapter",
         );
       } catch (err) {
@@ -338,13 +442,19 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           docText,
         ].join("\n");
 
-        const llmRes = isOllama
-          ? await fetch(
-              `${env.LOCAL_LLM_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+        const llmRes = await postHttpJson({
+          url: isOllama
+            ? `${env.LOCAL_LLM_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`
+            : `${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`,
+          headers: {
+            "Content-Type": "application/json",
+            ...(env.LOCAL_LLM_API_KEY && !isOllama
+              ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
+              : {}),
+          },
+          body: JSON.stringify(
+            isOllama
+              ? {
                   model: env.LOCAL_LLM_MODEL,
                   stream: false,
                   think: false,
@@ -358,35 +468,26 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
                     },
                     { role: "user", content: prompt },
                   ],
-                }),
-              },
-            )
-          : await fetch(`${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...(env.LOCAL_LLM_API_KEY
-                  ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
-                  : {}),
-              },
-              body: JSON.stringify({
-                model: env.LOCAL_LLM_MODEL,
-                stream: false,
-                temperature: 0.1,
-                max_completion_tokens: 2048,
-                messages: [
-                  {
-                    role: "system",
-                    content:
-                      "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON.",
-                  },
-                  { role: "user", content: prompt },
-                ],
-              }),
-            });
+                }
+              : {
+                  model: env.LOCAL_LLM_MODEL,
+                  stream: false,
+                  temperature: 0.1,
+                  max_completion_tokens: 2048,
+                  messages: [
+                    {
+                      role: "system",
+                      content:
+                        "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON.",
+                    },
+                    { role: "user", content: prompt },
+                  ],
+                },
+          ),
+        });
 
-        if (llmRes.ok) {
-          const raw = (await llmRes.json()) as {
+        if (llmRes.status >= 200 && llmRes.status < 300) {
+          const raw = JSON.parse(llmRes.text) as {
             message?: { content?: string };
             choices?: Array<{ message?: { content?: string } }>;
           };
