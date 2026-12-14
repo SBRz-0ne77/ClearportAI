@@ -1,6 +1,7 @@
 {
   "name": "clearport-ai",
   "private": true,
+  "license": "UNLICENSED",
   "workspaces": [
     "frontend/packages/*",
     "frontend/apps/*",
