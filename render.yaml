@@ -6,7 +6,7 @@ services:
     region: singapore
     branch: master
     buildCommand: npm ci --include=dev && npm run build --workspace=@clearport/contracts && npx --workspace=@clearport/api prisma generate && npm run build --workspace=@clearport/api
-    startCommand: cd backend/api && npx prisma migrate deploy && node dist/server.js
+    startCommand: cd backend/api && node dist/server.js
     healthCheckPath: /api/v1/health
     envVars:
       - key: NODE_ENV
