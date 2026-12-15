@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: clearport-api
+    runtime: node
+    plan: free
+    region: singapore
+    branch: master
+    buildCommand: npm ci && npm run build --workspace=@clearport/contracts && npx --workspace=@clearport/api prisma generate && npm run build --workspace=@clearport/api
+    startCommand: cd backend/api && npx prisma migrate deploy && node dist/server.js
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: WEB_APP_URL
+        sync: false
+      - key: LOCAL_LLM_URL
+        value: https://api.groq.com/openai/v1
+      - key: LOCAL_LLM_MODEL
+        value: qwen/qwen3.8-27b
+      - key: LOCAL_LLM_API_KEY
+        sync: false
+      - key: S3_BUCKET
+        value: clearport-trade-documents
+      - key: S3_REGION
+        value: ap-southeast-1
+      - key: S3_ENDPOINT
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false

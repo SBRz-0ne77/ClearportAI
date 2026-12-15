@@ -20,6 +20,7 @@ const envSchema = z.object({
   LOCAL_LLM_API_KEY: z.string().optional(),
   S3_BUCKET: z.string().default("clearport-trade-documents"),
   S3_REGION: z.string().default("ap-southeast-1"),
+  S3_ENDPOINT: z.string().url().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   GOOGLE_CALLBACK_URL: z.string().url().optional(),

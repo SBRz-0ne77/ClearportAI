@@ -4,6 +4,12 @@ import { env } from "../config/env.js";
 
 const s3Client = new S3Client({
   region: env.S3_REGION,
+  ...(env.S3_ENDPOINT
+    ? {
+        endpoint: env.S3_ENDPOINT,
+        forcePathStyle: true,
+      }
+    : {}),
 });
 
 export const s3Adapter = {
