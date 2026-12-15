@@ -5,7 +5,7 @@ services:
     plan: free
     region: singapore
     branch: master
-    buildCommand: npm ci && npm run build --workspace=@clearport/contracts && npx --workspace=@clearport/api prisma generate && npm run build --workspace=@clearport/api
+    buildCommand: npm ci --include=dev && npm run build --workspace=@clearport/contracts && npx --workspace=@clearport/api prisma generate && npm run build --workspace=@clearport/api
     startCommand: cd backend/api && npx prisma migrate deploy && node dist/server.js
     healthCheckPath: /api/v1/health
     envVars:
