@@ -178,9 +178,31 @@ const AGENT_SYSTEM_PROMPTS: Record<AiChatRequest["agentId"], string> = {
     "You are ClearPort AI's Logistics & L/C Cost Optimizer. Compare expedited covered-van drayage to ICD, L/C amendment fees + storage risk, Mongla re-routing, and consolidation with clear USD breakdowns and a concise executive recommendation.",
 };
 
+const GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai";
+
+function resolveDirectLlm(): { url: string; model: string; apiKey?: string; isOllama: boolean } | null {
+  if (env.GEMINI_API_KEY) {
+    return {
+      url: GEMINI_OPENAI_BASE_URL,
+      model: env.GEMINI_MODEL,
+      apiKey: env.GEMINI_API_KEY,
+      isOllama: false,
+    };
+  }
+  if (env.LOCAL_LLM_URL) {
+    return {
+      url: env.LOCAL_LLM_URL,
+      model: env.LOCAL_LLM_MODEL,
+      apiKey: env.LOCAL_LLM_API_KEY,
+      isOllama: env.LOCAL_LLM_URL.includes(":11434") || env.LOCAL_LLM_URL.includes("ollama"),
+    };
+  }
+  return null;
+}
+
 /**
  * Internal HTTP REST/JSON adapter to the Section 8 Python FastAPI AI/ML/Document Service.
- * Falls back to LOCAL_LLM_URL (e.g. Ollama) if configured, or deterministic ClearPort adapter.
+ * Falls back to Google Gemini (`GEMINI_API_KEY`), `LOCAL_LLM_URL` (Groq/Ollama), or deterministic ClearPort adapter.
  */
 export class InternalAiServiceAdapter implements IInternalAiAdapter {
   async *streamChat(params: InternalAiStreamParams): AsyncIterable<string> {
@@ -234,7 +256,8 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
       }
     }
 
-    if (env.LOCAL_LLM_URL) {
+    const directLlm = resolveDirectLlm();
+    if (directLlm) {
       try {
         const systemContent = [
           AGENT_SYSTEM_PROMPTS[params.payload.agentId],
@@ -247,8 +270,7 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           .filter(Boolean)
           .join("\n");
 
-        const isOllama =
-          env.LOCAL_LLM_URL.includes(":11434") || env.LOCAL_LLM_URL.includes("ollama");
+        const isOllama = directLlm.isOllama;
         const recentMessages = params.payload.messages.slice(-6);
         const chatMessages = [
           { role: "system", content: systemContent },
@@ -259,25 +281,23 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
         ];
 
         const llmUrl = isOllama
-          ? `${env.LOCAL_LLM_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`
-          : `${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`;
+          ? `${directLlm.url.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`
+          : `${directLlm.url.replace(/\/$/, "")}/chat/completions`;
         const llmHeaders: Record<string, string> = {
           "Content-Type": "application/json",
-          ...(env.LOCAL_LLM_API_KEY && !isOllama
-            ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
-            : {}),
+          ...(directLlm.apiKey && !isOllama ? { Authorization: `Bearer ${directLlm.apiKey}` } : {}),
         };
         const llmBody = JSON.stringify(
           isOllama
             ? {
-                model: env.LOCAL_LLM_MODEL,
+                model: directLlm.model,
                 stream: true,
                 think: false,
                 options: { num_ctx: 4096, temperature: 0.2 },
                 messages: chatMessages,
               }
             : {
-                model: env.LOCAL_LLM_MODEL,
+                model: directLlm.model,
                 stream: true,
                 temperature: 0.3,
                 max_completion_tokens: 2560,
@@ -442,10 +462,10 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
       );
     }
 
-    if (env.LOCAL_LLM_URL) {
+    const directLlm = resolveDirectLlm();
+    if (directLlm) {
       try {
-        const isOllama =
-          env.LOCAL_LLM_URL.includes(":11434") || env.LOCAL_LLM_URL.includes("ollama");
+        const isOllama = directLlm.isOllama;
         const docText = input.documentContext
           ? sanitizeUntrustedPrompt(input.documentContext).slice(0, 12_000)
           : `L/C Field 45A: ${input.lcField45a}\nInvoice: ${input.invoiceDescription}\nProduct: ${input.productDescription}`;
@@ -466,18 +486,16 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
 
         const llmRes = await postHttpJson({
           url: isOllama
-            ? `${env.LOCAL_LLM_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`
-            : `${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`,
+            ? `${directLlm.url.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`
+            : `${directLlm.url.replace(/\/$/, "")}/chat/completions`,
           headers: {
             "Content-Type": "application/json",
-            ...(env.LOCAL_LLM_API_KEY && !isOllama
-              ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
-              : {}),
+            ...(directLlm.apiKey && !isOllama ? { Authorization: `Bearer ${directLlm.apiKey}` } : {}),
           },
           body: JSON.stringify(
             isOllama
               ? {
-                  model: env.LOCAL_LLM_MODEL,
+                  model: directLlm.model,
                   stream: false,
                   think: false,
                   format: "json",
@@ -492,7 +510,7 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
                   ],
                 }
               : {
-                  model: env.LOCAL_LLM_MODEL,
+                  model: directLlm.model,
                   stream: false,
                   temperature: 0.1,
                   max_completion_tokens: 3072,

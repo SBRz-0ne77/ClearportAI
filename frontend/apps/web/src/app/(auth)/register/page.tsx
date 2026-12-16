@@ -9,7 +9,6 @@ import { Anchor, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { registerSchema, type RegisterInput, type SessionUser } from "@clearport/contracts";
 import { apiRequest } from "@/lib/api-client";
-import { GoogleGmailAuthButton } from "@/components/auth/GoogleGmailAuthButton";
 import { useSessionStore } from "@/stores/use-session-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,7 +18,6 @@ export default function RegisterPage() {
   const router = useRouter();
   const setUser = useSessionStore((s) => s.setUser);
   const [formError, setFormError] = useState<string | null>(null);
-  const [googleAvailable, setGoogleAvailable] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
   const {
@@ -55,18 +53,6 @@ export default function RegisterPage() {
         </div>
         <h1 className="text-2xl font-semibold">Create your trade workspace</h1>
         <p className="mt-1 text-sm text-muted-foreground">Tenant-isolated organization with RBAC controls.</p>
-
-        <div className="mt-6">
-          <GoogleGmailAuthButton mode="register" onAvailabilityChange={setGoogleAvailable} />
-        </div>
-
-        {googleAvailable && (
-          <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            <span className="font-mono uppercase tracking-wider">or work email</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
-        )}
 
         {formError && (
           <div
