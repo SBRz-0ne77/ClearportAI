@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Anchor } from "lucide-react";
+import { Anchor, Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
 import { registerSchema, type RegisterInput, type SessionUser } from "@clearport/contracts";
 import { apiRequest } from "@/lib/api-client";
@@ -20,6 +20,7 @@ export default function RegisterPage() {
   const setUser = useSessionStore((s) => s.setUser);
   const [formError, setFormError] = useState<string | null>(null);
   const [googleAvailable, setGoogleAvailable] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   const {
     register,
@@ -115,14 +116,25 @@ export default function RegisterPage() {
           </div>
           <div>
             <Label htmlFor="password">Password</Label>
-            <Input
-              id="password"
-              type="password"
-              autoComplete="new-password"
-              className="mt-1"
-              placeholder="Min. 8 characters"
-              {...register("password")}
-            />
+            <div className="relative mt-1">
+              <Input
+                id="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                className="pr-10"
+                placeholder="Min. 8 characters"
+                {...register("password")}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                title={showPassword ? "Hide password" : "Show password"}
+                className="absolute inset-y-0 right-0 flex items-center px-3 text-muted-foreground transition-colors hover:text-foreground"
+              >
+                {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+              </button>
+            </div>
             {errors.password && <p className="mt-1 text-xs text-destructive">{errors.password.message}</p>}
           </div>
           <Button type="submit" className="w-full" disabled={isSubmitting}>
