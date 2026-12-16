@@ -64,13 +64,9 @@ export function createApp() {
 
     let aiStatus = env.AI_SERVICE_URL
       ? "configured"
-      : env.GROQ_API_KEY
-        ? `groq (${env.GROQ_MODEL})`
-        : env.GEMINI_API_KEY
-          ? `gemini (${env.GEMINI_MODEL})`
-          : env.LOCAL_LLM_URL
-            ? `llm (${env.LOCAL_LLM_MODEL})`
-            : "deterministic-dev-adapter";
+      : env.LOCAL_LLM_URL
+        ? `llm (${env.LOCAL_LLM_MODEL})`
+        : "deterministic-dev-adapter";
     if (env.AI_SERVICE_URL) {
       try {
         const aiRes = await fetch(`${env.AI_SERVICE_URL}/health`, {
