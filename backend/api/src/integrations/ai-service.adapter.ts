@@ -2,6 +2,10 @@ import http from "node:http";
 import https from "node:https";
 import type { AiChatRequest } from "@clearport/contracts";
 import { env } from "../config/env.js";
+import {
+  deduplicateDiscrepancies,
+  runDeterministicDocumentAudit,
+} from "../lib/document-parser.js";
 import { logger } from "../lib/logger.js";
 
 async function* streamHttpLines(params: {
@@ -96,6 +100,7 @@ export interface InternalAiStreamParams {
   userId: string;
   requestId: string;
   payload: AiChatRequest;
+  auditContext?: string;
 }
 
 export interface PacketAuditInput {
@@ -112,9 +117,18 @@ export interface PacketAuditInput {
 
 export interface PacketAuditOutput {
   shipment_id: string;
+  lc_field_45a?: string;
+  invoice_description?: string;
   discrepancy_count: number;
   discrepancies: Array<Record<string, string>>;
   hs_classification: Record<string, unknown>;
+  hs_classifications?: Array<{
+    item: string;
+    declared: string;
+    suggested: string;
+    status: "OK" | "Reclassify";
+    ruling: string;
+  }>;
   corrected_invoice_description: string;
   requires_human_approval: boolean;
   approval_reason: string;
@@ -155,13 +169,13 @@ function buildInternalHeaders(params: {
 
 const AGENT_SYSTEM_PROMPTS: Record<AiChatRequest["agentId"], string> = {
   "lc-auditor":
-    "You are ClearPort AI's L/C Auditor for Bangladeshi exporters, importers, and C&F agents. Audit SWIFT MT700 Letters of Credit, Commercial Invoices, Packing Lists, Bills of Lading, and Certificates of Origin against UCP 600 (Articles 14, 18, 20, 28). Be concise, cite UCP 600 articles, and give exact corrected wording when needed.",
+    "You are ClearPort AI's L/C Auditor for Bangladeshi exporters, importers, and C&F agents. Audit SWIFT MT700 Letters of Credit, Commercial Invoices, Packing Lists, Bills of Lading, and Certificates of Origin against UCP 600 (Articles 14, 18, 20, 28) and ISBP 745. Be concise, cite exact UCP 600 articles, never invent woven vs knitted contradictions (HS 6105 is knitted collared shirts; HS 6205 is woven shirts), and always use any active shipment/audit context provided below.",
   "hs-classifier":
-    "You are ClearPort AI's Bangladesh NBR 8-Digit HS Tariff Classifier. Classify products into 8-digit Bangladesh Customs HS codes, flag customs hold risks at Chattogram/Mongla/Dhaka Airport, and cite relevant NBR rulings.",
+    "You are ClearPort AI's Bangladesh NBR 8-Digit HS Tariff Classifier (Bangladesh Customs Tariff 2026-27 & WCO Explanatory Notes). Ground-truth rulings you MUST follow: (1) Men's/boys' knitted or crocheted cotton polo shirts with collar & placket classify under 6105.10.00 (NBR Tariff Ruling 2024/117 — NOT 6109.10.00, which is for collarless T-shirts/singlets, and declaring 6109.10.00 causes Chattogram Custom House holds); (2) Men's woven cotton shirts = 6205.20.00; (3) Men's cotton denim trousers = 6203.42.00; (4) Cowhide leather wallets = 4202.31.00. Keep answers complete, crisp, and structured.",
   "port-forecaster":
-    "You are ClearPort AI's Port Delay & Demurrage Forecaster for Chattogram, Mongla, and Dhaka Airport. Analyze vessel ETA, yard TEU congestion (~49,000 TEU capacity at Chattogram), 4-day free storage, and L/C latest shipment dates to estimate demurrage risk and mitigation steps.",
+    "You are ClearPort AI's Port Delay & Demurrage Forecaster for Chattogram (~49,000 TEU yard capacity, 4-day free storage), Mongla (~15,000 TEU), and Dhaka Airport (HSIA). Analyze vessel ETA, yard TEU congestion, free storage days, and L/C latest shipment dates to estimate demurrage risk and concrete mitigation steps.",
   "cost-optimizer":
-    "You are ClearPort AI's Logistics & L/C Cost Optimizer. Compare covered-van drayage, L/C amendment fees, demurrage storage risk, Mongla re-routing, and consolidation with clear USD cost breakdowns and an executive recommendation.",
+    "You are ClearPort AI's Logistics & L/C Cost Optimizer. Compare expedited covered-van drayage to ICD, L/C amendment fees + storage risk, Mongla re-routing, and consolidation with clear USD breakdowns and a concise executive recommendation.",
 };
 
 /**
@@ -228,6 +242,7 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
             ? `Active shipment reference: ${params.payload.context.shipmentId}`
             : "",
           params.payload.context?.label ? `Active page context: ${params.payload.context.label}` : "",
+          params.auditContext ? `\nLive Shipment & Audit Record (authoritative workspace context):\n${params.auditContext}` : "",
         ]
           .filter(Boolean)
           .join("\n");
@@ -264,9 +279,9 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
             : {
                 model: env.LOCAL_LLM_MODEL,
                 stream: true,
-                temperature: 0.6,
-                max_completion_tokens: 1024,
-                top_p: 0.95,
+                temperature: 0.3,
+                max_completion_tokens: 2560,
+                top_p: 0.9,
                 messages: chatMessages,
               },
         );
@@ -349,7 +364,7 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
       }
     }
 
-    const reply = this.buildDomainGroundedReply(params.payload);
+    const reply = this.buildDomainGroundedReply(params.payload, params.auditContext);
     const chunks = reply.match(/.{1,28}/gs) ?? [reply];
     for (const chunk of chunks) {
       yield chunk;
@@ -432,13 +447,18 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
         const isOllama =
           env.LOCAL_LLM_URL.includes(":11434") || env.LOCAL_LLM_URL.includes("ollama");
         const docText = input.documentContext
-          ? sanitizeUntrustedPrompt(input.documentContext).slice(0, 6000)
+          ? sanitizeUntrustedPrompt(input.documentContext).slice(0, 12_000)
           : `L/C Field 45A: ${input.lcField45a}\nInvoice: ${input.invoiceDescription}\nProduct: ${input.productDescription}`;
 
         const prompt = [
-          "Audit the following trade document text against UCP 600 and Bangladesh NBR 8-digit HS codes.",
+          "Audit the following real trade document packet against ICC UCP 600 (Articles 14, 18, 20, 28) and Bangladesh NBR 8-digit Customs Tariff 2026-27.",
+          "CRITICAL RULES:",
+          "1. Extract the EXACT L/C Field 45A wording into `lc_field_45a` and the EXACT Commercial Invoice goods description into `invoice_description` from the document text (never output filenames).",
+          "2. Do NOT create duplicate discrepancies for the same field (emit at most ONE discrepancy per field).",
+          "3. For collared knitted cotton polo shirts, the correct Bangladesh NBR HS code is 6105.10.00 (NOT 6109.10.00).",
+          "4. Return ALL line items found in `hs_classifications` as an array.",
           "Return ONLY valid JSON with this exact shape:",
-          `{"discrepancies":[{"severity":"high|medium|low","document":"string","rule":"string","field":"string","found":"string","expected":"string","fix":"string"}],"hs_classification":{"item":"string","declared":"string","suggested":"string","status":"OK|Reclassify","ruling":"string"},"corrected_invoice_description":"string"}`,
+          `{"lc_field_45a":"string","invoice_description":"string","discrepancies":[{"severity":"high|medium|low","document":"string","rule":"string","field":"string","found":"string","expected":"string","fix":"string"}],"hs_classifications":[{"item":"string","declared":"string","suggested":"string","status":"OK|Reclassify","ruling":"string"}],"corrected_invoice_description":"string"}`,
           "",
           "Document Content:",
           docText,
@@ -461,12 +481,12 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
                   stream: false,
                   think: false,
                   format: "json",
-                  options: { num_ctx: 4096, temperature: 0.1 },
+                  options: { num_ctx: 8192, temperature: 0.1 },
                   messages: [
                     {
                       role: "system",
                       content:
-                        "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON.",
+                        "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON with no duplicates.",
                     },
                     { role: "user", content: prompt },
                   ],
@@ -475,12 +495,13 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
                   model: env.LOCAL_LLM_MODEL,
                   stream: false,
                   temperature: 0.1,
-                  max_completion_tokens: 2048,
+                  max_completion_tokens: 3072,
+                  response_format: { type: "json_object" },
                   messages: [
                     {
                       role: "system",
                       content:
-                        "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON.",
+                        "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON with no duplicates.",
                     },
                     { role: "user", content: prompt },
                   ],
@@ -497,24 +518,61 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           const jsonMatch = content.match(/\{[\s\S]*\}/);
           if (jsonMatch) {
             const parsed = JSON.parse(jsonMatch[0]) as {
+              lc_field_45a?: string;
+              invoice_description?: string;
               discrepancies?: Array<Record<string, string>>;
               hs_classification?: Record<string, unknown>;
+              hs_classifications?: Array<{
+                item: string;
+                declared: string;
+                suggested: string;
+                status: "OK" | "Reclassify";
+                ruling: string;
+              }>;
               corrected_invoice_description?: string;
             };
-            const discrepancies = Array.isArray(parsed.discrepancies) ? parsed.discrepancies : [];
+            const rawDiscrepancies = Array.isArray(parsed.discrepancies) ? parsed.discrepancies : [];
+            const discrepancies = deduplicateDiscrepancies(rawDiscrepancies);
+            const hsList = Array.isArray(parsed.hs_classifications) && parsed.hs_classifications.length > 0
+              ? parsed.hs_classifications
+              : parsed.hs_classification
+                ? [
+                    {
+                      item: String(parsed.hs_classification.item ?? input.productDescription),
+                      declared: String(parsed.hs_classification.declared ?? "Not declared"),
+                      suggested: String(parsed.hs_classification.suggested ?? "6105.10.00"),
+                      status:
+                        parsed.hs_classification.status === "OK"
+                          ? ("OK" as const)
+                          : ("Reclassify" as const),
+                      ruling: String(parsed.hs_classification.ruling ?? "NBR Tariff Schedule Check"),
+                    },
+                  ]
+                : [];
+            const lc45a =
+              parsed.lc_field_45a && parsed.lc_field_45a.trim().length > 3
+                ? parsed.lc_field_45a.trim()
+                : input.lcField45a;
+            const invDesc =
+              parsed.invoice_description && parsed.invoice_description.trim().length > 3
+                ? parsed.invoice_description.trim()
+                : input.invoiceDescription;
             return {
               shipment_id: input.shipmentId,
+              lc_field_45a: lc45a,
+              invoice_description: invDesc,
               discrepancy_count: discrepancies.length,
               discrepancies,
-              hs_classification: parsed.hs_classification ?? {
+              hs_classification: hsList[0] ?? {
                 item: input.productDescription,
-                declared: "6109.10.00",
+                declared: "Not declared",
                 suggested: "6105.10.00",
                 status: "Reclassify",
                 ruling: "NBR Tariff Schedule Check",
               },
+              hs_classifications: hsList,
               corrected_invoice_description:
-                parsed.corrected_invoice_description ?? input.lcField45a,
+                parsed.corrected_invoice_description?.trim() || lc45a,
               requires_human_approval: true,
               approval_reason: "Human-in-the-loop review required before bank presentation.",
             };
@@ -525,16 +583,41 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
       }
     }
 
-    return null;
+    // Deterministic real-document fallback so uploaded PDFs are always genuinely parsed & audited
+    const det = runDeterministicDocumentAudit({
+      shipmentProduct: input.productDescription,
+      lcField45a: input.lcField45a,
+      invoiceDescription: input.invoiceDescription,
+      documentContext: input.documentContext ?? "",
+    });
+    return {
+      shipment_id: input.shipmentId,
+      lc_field_45a: det.lcField45A,
+      invoice_description: det.invoiceDescription,
+      discrepancy_count: det.discrepancies.length,
+      discrepancies: det.discrepancies.map((d) => ({ ...d })),
+      hs_classification: det.hsClassifications[0] ?? {
+        item: input.productDescription,
+        declared: "Not declared",
+        suggested: "Verify 8-digit NBR HS",
+        status: "Reclassify",
+        ruling: "NBR Tariff Schedule 2026-27",
+      },
+      hs_classifications: det.hsClassifications,
+      corrected_invoice_description: det.correctedInvoiceDescription,
+      requires_human_approval: true,
+      approval_reason: "Human-in-the-loop review required before bank presentation.",
+    };
   }
 
-  private buildDomainGroundedReply(req: AiChatRequest): string {
+  private buildDomainGroundedReply(req: AiChatRequest, auditContext?: string): string {
     const lastUserMsg = [...req.messages].reverse().find((m) => m.role === "user")?.content ?? "";
     const ctxNote = req.context?.shipmentId
       ? `**Active Shipment:** \`${req.context.shipmentId}\``
       : req.context?.label
         ? `**Active Context:** ${req.context.label}`
         : "";
+    const liveAuditBlock = auditContext ? `\n\n> **Loaded Workspace Context:**\n> ${auditContext.replace(/\n/g, "\n> ")}` : "";
 
     switch (req.agentId) {
       case "lc-auditor":
@@ -553,6 +636,7 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           "",
           "- Fixing these before bank presentation avoids **$75–150 per discrepancy** plus 2–4 days of negotiation delay.",
           "- *Human approval is required before finalizing the corrected invoice packet.*",
+          liveAuditBlock,
         ]
           .filter(Boolean)
           .join("\n");

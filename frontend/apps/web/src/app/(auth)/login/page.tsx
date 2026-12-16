@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -17,6 +18,8 @@ import { Label } from "@/components/ui/label";
 export default function LoginPage() {
   const router = useRouter();
   const setUser = useSessionStore((s) => s.setUser);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [googleAvailable, setGoogleAvailable] = useState(false);
 
   const {
     register,
@@ -24,10 +27,11 @@ export default function LoginPage() {
     formState: { errors, isSubmitting },
   } = useForm<LoginInput>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { email: "rahim@meghnaapparels.com", password: "" },
+    defaultValues: { email: "", password: "" },
   });
 
   const onSubmit = async (values: LoginInput) => {
+    setFormError(null);
     try {
       const { user } = await apiRequest<{ user: SessionUser }>("/auth/login", {
         method: "POST",
@@ -37,11 +41,14 @@ export default function LoginPage() {
       toast.success(`Signed in as ${user.name}`);
       router.push("/dashboard");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Invalid email or password.");
+      const message = err instanceof Error ? err.message : "Invalid email or password.";
+      setFormError(message);
+      toast.error(message);
     }
   };
 
   const handleDemoLogin = async () => {
+    setFormError(null);
     try {
       const { user } = await apiRequest<{ user: SessionUser }>("/auth/demo-login", {
         method: "POST",
@@ -50,7 +57,9 @@ export default function LoginPage() {
       toast.success(`Signed in as ${user.name} (${user.organizationName})`);
       router.push("/dashboard");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Demo sign-in failed.");
+      const message = err instanceof Error ? err.message : "Demo sign-in failed.";
+      setFormError(message);
+      toast.error(message);
     }
   };
 
@@ -66,24 +75,49 @@ export default function LoginPage() {
         </p>
 
         <div className="mt-6">
-          <GoogleGmailAuthButton mode="login" />
+          <GoogleGmailAuthButton mode="login" onAvailabilityChange={setGoogleAvailable} />
         </div>
 
-        <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
-          <span className="h-px flex-1 bg-border" />
-          <span className="font-mono uppercase tracking-wider">or work email</span>
-          <span className="h-px flex-1 bg-border" />
-        </div>
+        {googleAvailable && (
+          <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <span className="font-mono uppercase tracking-wider">or work email</span>
+            <span className="h-px flex-1 bg-border" />
+          </div>
+        )}
 
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+        {formError && (
+          <div
+            role="alert"
+            className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {formError}
+          </div>
+        )}
+
+        <form noValidate onSubmit={handleSubmit(onSubmit)} className="mt-4 space-y-4">
           <div>
             <Label htmlFor="email">Work email</Label>
-            <Input id="email" type="email" className="mt-1" {...register("email")} />
+            <Input
+              id="email"
+              type="email"
+              autoComplete="email"
+              placeholder="name@company.com"
+              className="mt-1"
+              {...register("email")}
+            />
             {errors.email && <p className="mt-1 text-xs text-destructive">{errors.email.message}</p>}
           </div>
           <div>
             <Label htmlFor="password">Password</Label>
-            <Input id="password" type="password" className="mt-1" placeholder="••••••••" {...register("password")} />
+            <Input
+              id="password"
+              type="password"
+              autoComplete="current-password"
+              placeholder="Enter your password"
+              className="mt-1"
+              {...register("password")}
+            />
             {errors.password && <p className="mt-1 text-xs text-destructive">{errors.password.message}</p>}
           </div>
           <Button type="submit" className="w-full" disabled={isSubmitting}>

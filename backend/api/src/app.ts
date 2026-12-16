@@ -9,7 +9,7 @@ import { attachSessionMiddleware } from "./middleware/auth.js";
 import { correlationMiddleware, httpLoggerMiddleware } from "./middleware/correlation.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { corsMiddleware, globalRateLimiter, helmetMiddleware } from "./middleware/security.js";
-import { aiRouter } from "./modules/ai/ai.routes.js";
+import { aiRouter, internalRetrievalRouter } from "./modules/ai/ai.routes.js";
 import { auditLogsRouter } from "./modules/audit/audit-logs.routes.js";
 import { complianceRouter } from "./modules/compliance/compliance.routes.js";
 import { dashboardRouter } from "./modules/dashboard/dashboard.routes.js";
@@ -97,6 +97,7 @@ export function createApp() {
   v1.use("/ports", portsRouter);
   v1.use("/finance", financeRouter);
   v1.use("/ai", aiRouter);
+  v1.use("/internal/retrieval", internalRetrievalRouter);
   v1.use("/audit-logs", auditLogsRouter);
 
   app.use("/api/v1", v1);

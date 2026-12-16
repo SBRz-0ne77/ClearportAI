@@ -99,15 +99,23 @@ export default function SettingsPage() {
           {(user.role === "owner" || user.role === "admin") && (
             <form onSubmit={handleSubmit(onInvite)} className="mt-5 space-y-3 border-t pt-4">
               <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Invite member</p>
-              <div className="grid gap-2 sm:grid-cols-[1fr_130px_auto]">
+              <div className="grid gap-2 sm:grid-cols-[minmax(220px,1fr)_120px_auto]">
                 <div>
                   <Label htmlFor="invite-email" className="sr-only">
                     Email
                   </Label>
-                  <Input id="invite-email" placeholder="colleague@company.com" {...register("email")} />
+                  <Input
+                    id="invite-email"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="colleague@company.com"
+                    {...register("email")}
+                  />
                   {errors.email && <p className="mt-1 text-xs text-destructive">{errors.email.message}</p>}
                 </div>
                 <select
+                  id="invite-role"
+                  aria-label="Member role"
                   {...register("role")}
                   className="h-9 rounded-md border border-input bg-background px-2 text-sm"
                 >
@@ -140,7 +148,11 @@ export default function SettingsPage() {
               </div>
             ))}
             {logs.length === 0 && (
-              <p className="text-sm text-muted-foreground">Audit logs are visible to owner/admin roles.</p>
+              <p className="text-sm text-muted-foreground">
+                {user.role === "owner" || user.role === "admin"
+                  ? "No audit events recorded yet."
+                  : "Audit logs are visible to owner/admin roles."}
+              </p>
             )}
           </div>
         </div>

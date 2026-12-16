@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -17,6 +18,8 @@ import { Label } from "@/components/ui/label";
 export default function RegisterPage() {
   const router = useRouter();
   const setUser = useSessionStore((s) => s.setUser);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [googleAvailable, setGoogleAvailable] = useState(false);
 
   const {
     register,
@@ -27,6 +30,7 @@ export default function RegisterPage() {
   });
 
   const onSubmit = async (values: RegisterInput) => {
+    setFormError(null);
     try {
       const { user } = await apiRequest<{ user: SessionUser }>("/auth/register", {
         method: "POST",
@@ -36,7 +40,9 @@ export default function RegisterPage() {
       toast.success(`Welcome to ClearPort AI, ${user.name}!`);
       router.push("/dashboard");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Registration failed.");
+      const msg = err instanceof Error ? err.message : "Registration failed.";
+      setFormError(msg);
+      toast.error(msg);
     }
   };
 
@@ -50,36 +56,73 @@ export default function RegisterPage() {
         <p className="mt-1 text-sm text-muted-foreground">Tenant-isolated organization with RBAC controls.</p>
 
         <div className="mt-6">
-          <GoogleGmailAuthButton mode="register" />
+          <GoogleGmailAuthButton mode="register" onAvailabilityChange={setGoogleAvailable} />
         </div>
 
-        <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
-          <span className="h-px flex-1 bg-border" />
-          <span className="font-mono uppercase tracking-wider">or work email</span>
-          <span className="h-px flex-1 bg-border" />
-        </div>
+        {googleAvailable && (
+          <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <span className="font-mono uppercase tracking-wider">or work email</span>
+            <span className="h-px flex-1 bg-border" />
+          </div>
+        )}
 
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+        {formError && (
+          <div
+            role="alert"
+            className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {formError}
+          </div>
+        )}
+
+        <form noValidate onSubmit={handleSubmit(onSubmit)} className="mt-4 space-y-4">
           <div>
             <Label htmlFor="name">Full name</Label>
-            <Input id="name" className="mt-1" placeholder="Rahim Uddin" {...register("name")} />
+            <Input
+              id="name"
+              autoComplete="name"
+              className="mt-1"
+              placeholder="Your full name"
+              {...register("name")}
+            />
             {errors.name && <p className="mt-1 text-xs text-destructive">{errors.name.message}</p>}
           </div>
           <div>
             <Label htmlFor="organizationName">Company / Organization</Label>
-            <Input id="organizationName" className="mt-1" placeholder="Meghna Apparels Ltd." {...register("organizationName")} />
+            <Input
+              id="organizationName"
+              autoComplete="organization"
+              className="mt-1"
+              placeholder="Your company name"
+              {...register("organizationName")}
+            />
             {errors.organizationName && (
               <p className="mt-1 text-xs text-destructive">{errors.organizationName.message}</p>
             )}
           </div>
           <div>
             <Label htmlFor="email">Work email</Label>
-            <Input id="email" type="email" className="mt-1" placeholder="you@company.com" {...register("email")} />
+            <Input
+              id="email"
+              type="email"
+              autoComplete="email"
+              className="mt-1"
+              placeholder="you@company.com"
+              {...register("email")}
+            />
             {errors.email && <p className="mt-1 text-xs text-destructive">{errors.email.message}</p>}
           </div>
           <div>
             <Label htmlFor="password">Password</Label>
-            <Input id="password" type="password" className="mt-1" placeholder="Min. 8 characters" {...register("password")} />
+            <Input
+              id="password"
+              type="password"
+              autoComplete="new-password"
+              className="mt-1"
+              placeholder="Min. 8 characters"
+              {...register("password")}
+            />
             {errors.password && <p className="mt-1 text-xs text-destructive">{errors.password.message}</p>}
           </div>
           <Button type="submit" className="w-full" disabled={isSubmitting}>

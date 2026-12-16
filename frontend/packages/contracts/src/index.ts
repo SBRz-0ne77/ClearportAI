@@ -203,6 +203,7 @@ export type PresignDocumentInput = z.infer<typeof presignDocumentSchema>;
 
 export const createAuditSchema = z.object({
   shipmentId: z.string().trim().min(1).optional(),
+  autoCreateShipment: z.boolean().default(false),
   useSamplePacket: z.boolean().default(false),
   files: z
     .array(
@@ -266,15 +267,32 @@ export interface AuditResultDto {
 
 export const portForecastSchema = z.object({
   port: z.enum(["Chattogram", "Mongla", "Dhaka Airport"]).default("Chattogram"),
-  vesselEtaDay: z.coerce.number().int().min(1).max(31),
-  yardTeu: z.coerce.number().int().min(5000).max(80000),
-  freeStorageDays: z.coerce.number().int().min(1).max(21),
-  lcLatestShipmentDay: z.coerce.number().int().min(1).max(31),
+  vesselEtaDay: z.coerce
+    .number()
+    .int("Must be a whole day")
+    .min(1, "Day must be between 1 and 30")
+    .max(30, "Day must be between 1 and 30"),
+  yardTeu: z.coerce
+    .number()
+    .int("Must be a whole number")
+    .min(500, "Yard congestion must be at least 500 TEUs")
+    .max(80000, "Yard congestion cannot exceed 80,000 TEUs"),
+  freeStorageDays: z.coerce
+    .number()
+    .int("Must be a whole number")
+    .min(1, "Free storage must be at least 1 day")
+    .max(21, "Free storage cannot exceed 21 days"),
+  lcLatestShipmentDay: z.coerce
+    .number()
+    .int("Must be a whole day")
+    .min(1, "Day must be between 1 and 30")
+    .max(30, "Day must be between 1 and 30"),
 });
 export type PortForecastInput = z.infer<typeof portForecastSchema>;
 
 export interface ForecastTimelineItem {
   day: number;
+  dateLabel?: string;
   label: string;
 }
 

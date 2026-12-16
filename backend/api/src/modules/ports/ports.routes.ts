@@ -7,10 +7,106 @@ import { tradeRepo } from "../../repositories/trade.repo.js";
 
 export const portsRouter = Router();
 
-function computeDemurrageProbability(yardTeu: number, freeDays: number, slackDays: number): number {
-  const congestion = Math.min(1, Math.max(0, (yardTeu - 25000) / 20000));
-  const raw = 0.15 + congestion * 0.7 - (freeDays - 4) * 0.08 - slackDays * 0.06;
-  return Math.round(Math.min(0.97, Math.max(0.03, raw)) * 100);
+interface PortProfile {
+  capacityTeu: number;
+  baseTurnaroundDays: number;
+  congestionSlope: number;
+  baseRiskOffset: number;
+}
+
+const PORT_PROFILES: Record<"Chattogram" | "Mongla" | "Dhaka Airport", PortProfile> = {
+  Chattogram: {
+    capacityTeu: 49_000,
+    baseTurnaroundDays: 3.0,
+    congestionSlope: 3.5,
+    baseRiskOffset: 0.16,
+  },
+  Mongla: {
+    capacityTeu: 15_000,
+    baseTurnaroundDays: 2.0,
+    congestionSlope: 2.5,
+    baseRiskOffset: 0.08,
+  },
+  "Dhaka Airport": {
+    capacityTeu: 6_000,
+    baseTurnaroundDays: 1.0,
+    congestionSlope: 1.8,
+    baseRiskOffset: 0.05,
+  },
+};
+
+function formatCalendarDay(novDay: number): string {
+  if (novDay <= 30) return `Nov ${novDay}`;
+  return `Dec ${novDay - 30}`;
+}
+
+function computePortForecast(params: {
+  port: "Chattogram" | "Mongla" | "Dhaka Airport";
+  vesselEtaDay: number;
+  yardTeu: number;
+  freeStorageDays: number;
+  lcLatestShipmentDay: number;
+}): PortForecastResultDto {
+  const profile = PORT_PROFILES[params.port];
+  const utilization = Math.min(1.25, Math.max(0.05, params.yardTeu / profile.capacityTeu));
+  const turnaroundDays = Math.max(
+    1,
+    Math.round(profile.baseTurnaroundDays + Math.max(0, utilization - 0.45) * profile.congestionSlope),
+  );
+
+  const expectedGateOutDay = params.vesselEtaDay + turnaroundDays;
+  const freeTimeEndsDay = params.vesselEtaDay + params.freeStorageDays;
+  const slackDays = params.lcLatestShipmentDay - expectedGateOutDay;
+  const freeTimeOverrunDays = Math.max(0, expectedGateOutDay - freeTimeEndsDay);
+
+  const rawProbability =
+    profile.baseRiskOffset +
+    utilization * 0.55 +
+    freeTimeOverrunDays * 0.14 -
+    (params.freeStorageDays - 4) * 0.06 -
+    slackDays * 0.05;
+
+  const probability = Math.round(Math.min(0.97, Math.max(0.05, rawProbability)) * 100);
+  const risk: RiskLevel = probability >= 60 ? "high" : probability >= 35 ? "medium" : "low";
+  const advisory =
+    probability >= 60
+      ? `High risk at ${params.port}: expected gate-out (${turnaroundDays}d) threatens free storage. Act within 24 hours.`
+      : probability >= 35
+        ? `Moderate risk at ${params.port}: ${turnaroundDays}-day expected dwell. Pre-clear Bill of Entry and monitor daily.`
+        : `Low risk at ${params.port}: ${turnaroundDays}-day expected turnaround clears comfortably inside free storage.`;
+
+  const timeline = [
+    {
+      day: params.vesselEtaDay,
+      dateLabel: formatCalendarDay(params.vesselEtaDay),
+      label: "Vessel ETA",
+    },
+    {
+      day: expectedGateOutDay,
+      dateLabel: formatCalendarDay(expectedGateOutDay),
+      label: `Expected gate-out (+${turnaroundDays}d)`,
+    },
+    {
+      day: freeTimeEndsDay,
+      dateLabel: formatCalendarDay(freeTimeEndsDay),
+      label: "Free time ends",
+    },
+    {
+      day: params.lcLatestShipmentDay,
+      dateLabel: formatCalendarDay(params.lcLatestShipmentDay),
+      label: "L/C latest shipment",
+    },
+  ].sort((a, b) => a.day - b.day);
+
+  return {
+    port: params.port,
+    probability,
+    risk,
+    advisory,
+    slackDays,
+    timeline,
+    turnaround: TURNAROUND_SERIES,
+  };
 }
 
 portsRouter.get("/snapshots/latest", async (req, res) => {
@@ -23,33 +119,6 @@ portsRouter.get("/turnaround", (req, res) => {
 });
 
 portsRouter.post("/forecast", validateBody(portForecastSchema), (req, res) => {
-  const { port, vesselEtaDay, yardTeu, freeStorageDays, lcLatestShipmentDay } = req.body;
-  const slackDays = lcLatestShipmentDay - (vesselEtaDay + freeStorageDays);
-  const probability = computeDemurrageProbability(yardTeu, freeStorageDays, slackDays);
-  const risk: RiskLevel = probability >= 60 ? "high" : probability >= 35 ? "medium" : "low";
-  const advisory =
-    probability >= 60
-      ? "High risk: act within 24 hours."
-      : probability >= 35
-        ? "Moderate risk: monitor daily."
-        : "Low risk: on track.";
-
-  const timeline = [
-    { day: vesselEtaDay, label: "Vessel ETA" },
-    { day: vesselEtaDay + 1 + Math.round((yardTeu - 30000) / 6000), label: "Expected gate-out" },
-    { day: vesselEtaDay + freeStorageDays, label: "Free time ends" },
-    { day: lcLatestShipmentDay, label: "L/C latest shipment" },
-  ].sort((a, b) => a.day - b.day);
-
-  const result: PortForecastResultDto = {
-    port,
-    probability,
-    risk,
-    advisory,
-    slackDays,
-    timeline,
-    turnaround: TURNAROUND_SERIES,
-  };
-
+  const result = computePortForecast(req.body);
   sendSuccess(req, res, result);
 });

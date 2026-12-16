@@ -39,6 +39,7 @@ services:
       REQUIRE_INTERNAL_AUTH: "true"
       LLM_BACKEND: ${LLM_BACKEND:-mock}
       EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-hash}
+      BACKEND_RETRIEVAL_URL: http://api:4000/api/v1/internal/retrieval/search
     ports:
       - "8000:8000"
     healthcheck:
@@ -108,7 +109,7 @@ services:
     restart: unless-stopped
     environment:
       API_INTERNAL_ORIGIN: http://api:4000
-      NEXT_PUBLIC_API_URL: ""
+      NEXT_PUBLIC_API_BASE_URL: "/api/v1"
     ports:
       - "3000:3000"
     depends_on:

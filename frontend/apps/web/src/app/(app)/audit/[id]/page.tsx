@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
-import { CheckCircle2, Copy, Download } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Copy, Download, FileSearch } from "lucide-react";
 import { toast } from "sonner";
 import type { AuditResultDto } from "@clearport/contracts";
-import { apiRequest } from "@/lib/api-client";
+import { ApiClientError, apiRequest } from "@/lib/api-client";
+import { WorkspaceAuthGate } from "@/components/auth/WorkspaceAuthGate";
 import { PageHeader, RiskBadge } from "@/components/shared/RiskBadge";
 import { useAssistantStore } from "@/stores/use-assistant-store";
 import { useSessionStore } from "@/stores/use-session-store";
@@ -15,33 +17,54 @@ export default function AuditResultPage() {
   const params = useParams<{ id: string }>();
   const id = params.id ?? "SHP-2411";
   const [audit, setAudit] = useState<AuditResultDto | null>(null);
+  const [notFoundYet, setNotFoundYet] = useState(false);
+  const [needsAuth, setNeedsAuth] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const openAssistant = useAssistantStore((s) => s.open);
-  const user = useSessionStore((s) => s.user);
+  const { user, loaded: initialized } = useSessionStore();
 
   useEffect(() => {
+    if (!initialized) return;
+    if (!user) {
+      setNeedsAuth(true);
+      return;
+    }
     let active = true;
+    setNeedsAuth(false);
+    setNotFoundYet(false);
+    setError(null);
+
     apiRequest<{ audit: AuditResultDto }>(`/audits/${encodeURIComponent(id)}`)
       .then((res) => {
         if (active) setAudit(res.audit);
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof Error ? err.message : "Failed to load audit.");
+        if (!active) return;
+        if (err instanceof ApiClientError && err.status === 401) {
+          setNeedsAuth(true);
+          return;
+        }
+        if (err instanceof ApiClientError && err.status === 404) {
+          setNotFoundYet(true);
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Failed to load audit.");
       });
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, user, initialized]);
 
   const applyDraft = async () => {
     if (!audit) return;
     setBusy(true);
     try {
-      const res = await apiRequest<{ audit: AuditResultDto }>(`/audits/${audit.id}/corrected-draft`, {
-        method: "POST",
-      });
+      const res = await apiRequest<{ audit: AuditResultDto }>(
+        `/audits/${encodeURIComponent(audit.id)}/corrected-draft`,
+        { method: "POST" },
+      );
       setAudit(res.audit);
       toast.success("Corrected Field 45A invoice draft generated.");
     } catch (err) {
@@ -55,10 +78,13 @@ export default function AuditResultPage() {
     if (!audit) return;
     setBusy(true);
     try {
-      const res = await apiRequest<{ audit: AuditResultDto }>(`/audits/${audit.id}/approve`, {
-        method: "POST",
-        body: JSON.stringify({ approvalNote: "Approved corrected wording against MT700 Field 45A" }),
-      });
+      const res = await apiRequest<{ audit: AuditResultDto }>(
+        `/audits/${encodeURIComponent(audit.id)}/approve`,
+        {
+          method: "POST",
+          body: JSON.stringify({ approvalNote: "Approved corrected wording against MT700 Field 45A" }),
+        },
+      );
       setAudit(res.audit);
       toast.success("Human approval recorded in organization audit log.");
     } catch (err) {
@@ -68,9 +94,53 @@ export default function AuditResultPage() {
     }
   };
 
-  if (error) {
-    return <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-6 text-sm text-destructive">{error}</div>;
+  if (!initialized) {
+    return <div className="font-mono text-sm text-muted-foreground">Loading audit {id}…</div>;
   }
+
+  if (needsAuth) {
+    return (
+      <WorkspaceAuthGate
+        title={`Sign in to view audit ${id}`}
+        description="Compliance audit records and L/C documents are isolated per organization."
+      />
+    );
+  }
+
+  if (notFoundYet) {
+    return (
+      <div className="mx-auto max-w-xl rounded-xl border bg-card p-8 shadow-sm">
+        <div className="mb-4 inline-flex size-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+          <FileSearch className="size-5" />
+        </div>
+        <h1 className="font-display text-2xl font-semibold">No document audit yet for {id}</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          This shipment hasn&apos;t been audited against UCP 600 and Bangladesh NBR HS codes yet. Upload its L/C and invoice packet to run an AI compliance check.
+        </p>
+        <div className="mt-6 flex flex-wrap gap-3">
+          <Button asChild>
+            <Link href={`/audit/new?shipment=${encodeURIComponent(id)}`}>
+              Start Document Audit for {id}
+            </Link>
+          </Button>
+          <Button asChild variant="outline">
+            <Link href="/shipments">
+              <ArrowLeft className="mr-1.5 size-4" /> Back to Shipments
+            </Link>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-6 text-sm text-destructive">
+        {error}
+      </div>
+    );
+  }
+
   if (!audit) {
     return <div className="font-mono text-sm text-muted-foreground">Loading audit {id}…</div>;
   }
@@ -91,7 +161,7 @@ export default function AuditResultPage() {
                 agentId: "lc-auditor",
                 shipmentId: audit.shipmentId,
                 context: `${audit.shipmentId} · ${audit.buyer}`,
-                prefillPrompt: `Review the UCP 600 discrepancies on ${audit.shipmentId} (${audit.product}) and rewrite Invoice Field 45A.`,
+                prefillPrompt: `Review the UCP 600 discrepancies on ${audit.shipmentId} (${audit.product}) and verify the corrected Invoice Field 45A wording.`,
               })
             }
           >
@@ -99,7 +169,8 @@ export default function AuditResultPage() {
           </Button>
           <Button
             type="button"
-            onClick={() => {
+            onClick={(e) => {
+              e.stopPropagation();
               const lines = [
                 `ClearPort AI — Document Audit Packet`,
                 `Shipment: ${audit.shipmentId} (${audit.buyer})`,
@@ -115,7 +186,7 @@ export default function AuditResultPage() {
                 `Discrepancies (${audit.discrepancies.length}):`,
                 ...audit.discrepancies.map(
                   (d, idx) =>
-                    `${idx + 1}. [${d.severity.toUpperCase()}] ${d.rule} (${d.field}) — Found: ${d.found} | Expected: ${d.expected} | Fix: ${d.fix}`,
+                    `${idx + 1}. [${d.severity.toUpperCase()}${d.resolved ? " / RESOLVED" : ""}] ${d.rule} (${d.field}) — Found: ${d.found} | Expected: ${d.expected} | Fix: ${d.fix}`,
                 ),
               ].join("\n");
               const blob = new Blob([lines], { type: "text/plain;charset=utf-8" });
@@ -123,8 +194,10 @@ export default function AuditResultPage() {
               const a = document.createElement("a");
               a.href = url;
               a.download = `${audit.shipmentId}-audit-packet.txt`;
+              document.body.appendChild(a);
               a.click();
-              URL.revokeObjectURL(url);
+              document.body.removeChild(a);
+              setTimeout(() => URL.revokeObjectURL(url), 500);
               toast.success(`Downloaded ${audit.shipmentId}-audit-packet.txt`);
             }}
           >
@@ -190,8 +263,10 @@ export default function AuditResultPage() {
                     const a = document.createElement("a");
                     a.href = url;
                     a.download = `${audit.shipmentId}-corrected-invoice-draft.txt`;
+                    document.body.appendChild(a);
                     a.click();
-                    URL.revokeObjectURL(url);
+                    document.body.removeChild(a);
+                    setTimeout(() => URL.revokeObjectURL(url), 500);
                     toast.success(`Downloaded ${audit.shipmentId}-corrected-invoice-draft.txt`);
                   }}
                 >
@@ -230,7 +305,7 @@ export default function AuditResultPage() {
               ? "No unresolved UCP 600 discrepancies. Ready for bank presentation."
               : highCount > 0
                 ? `Bank would likely refuse this presentation. Estimated fees avoided: $${audit.estimatedFeesAvoidedUsd} + ${estDelayDays} day${estDelayDays === 1 ? "" : "s"} of payment delay.`
-                : `Minor discrepancies flagged — review before submission. Estimated fees avoided: $${audit.estimatedFeesAvoidedUsd} + ${estDelayDays} day of delay.`}
+                : `Minor discrepancies flagged — review before submission. Estimated fees avoided: $${audit.estimatedFeesAvoidedUsd} + ${estDelayDays} day${estDelayDays === 1 ? "" : "s"} of delay.`}
           </p>
           <p className="mt-4 font-mono text-xs opacity-70">
             Audited in {audit.auditDurationSeconds} seconds · UCP 600 · NBR tariff 2026-27
@@ -274,8 +349,8 @@ export default function AuditResultPage() {
             </tr>
           </thead>
           <tbody>
-            {audit.hsCodes.map((h) => (
-              <tr key={h.item} className="border-t">
+            {audit.hsCodes.map((h, idx) => (
+              <tr key={`${h.item}-${idx}`} className="border-t">
                 <td className="px-4 py-3">{h.item}</td>
                 <td className="px-4 py-3 font-mono">{h.declared}</td>
                 <td className="px-4 py-3 font-mono">{h.suggested}</td>
