@@ -30,7 +30,7 @@ const envSchema = z.object({
   AI_SERVICE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
   AI_SERVICE_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()),
   GROQ_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
-  GROQ_MODEL: z.string().default("llama-3.3-70b-versatile"),
+  GROQ_MODEL: z.string().default("qwen/qwen3.8-27b"),
   GEMINI_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   GEMINI_MODEL: z.string().default("gemini-2.5-flash"),
   LOCAL_LLM_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
