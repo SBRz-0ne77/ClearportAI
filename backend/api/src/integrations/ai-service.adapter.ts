@@ -178,9 +178,18 @@ const AGENT_SYSTEM_PROMPTS: Record<AiChatRequest["agentId"], string> = {
     "You are ClearPort AI's Logistics & L/C Cost Optimizer. Compare expedited covered-van drayage to ICD, L/C amendment fees + storage risk, Mongla re-routing, and consolidation with clear USD breakdowns and a concise executive recommendation.",
 };
 
+const GROQ_OPENAI_BASE_URL = "https://api.groq.com/openai/v1";
 const GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai";
 
 function resolveDirectLlm(): { url: string; model: string; apiKey?: string; isOllama: boolean } | null {
+  if (env.GROQ_API_KEY) {
+    return {
+      url: GROQ_OPENAI_BASE_URL,
+      model: env.GROQ_MODEL,
+      apiKey: env.GROQ_API_KEY,
+      isOllama: false,
+    };
+  }
   if (env.GEMINI_API_KEY) {
     return {
       url: GEMINI_OPENAI_BASE_URL,
