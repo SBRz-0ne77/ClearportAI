@@ -146,7 +146,7 @@ export default function DashboardPage() {
           <p className="text-xs text-muted-foreground">Avg days from berth to gate-out</p>
           <div className="mt-4 h-48">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data.turnaround}>
+              <AreaChart data={data.turnaround} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
                 <XAxis
                   dataKey="week"
                   interval={0}

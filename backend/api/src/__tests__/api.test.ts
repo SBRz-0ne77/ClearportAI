@@ -223,6 +223,24 @@ describe("ClearPort Express.js 5 API Gateway", () => {
       draftRes.body.data.audit.discrepancies as Array<{ field: string; resolved: boolean }>
     ).filter((d) => !d.resolved && /description|45a/i.test(d.field));
     expect(openField45a.length).toBe(0);
+
+    // 6. BUG-007: Unaudited newly created shipment returns 404 (never fabricates fake audit)
+    const createUnaudited = await agent
+      .post("/api/v1/shipments")
+      .set("X-CSRF-Token", csrfToken)
+      .send({
+        shipmentReference: "SHP-9051",
+        buyer: "EuroStyle GmbH",
+        product: "Cotton Denim Jeans",
+        port: "Mongla",
+        eta: "Dec 20",
+        lcExpiry: "Dec 28",
+        valueUsd: 62000,
+        freeStorageDays: 4,
+      });
+    expect(createUnaudited.status).toBe(201);
+    const missingAudit = await agent.get("/api/v1/audits/SHP-9051");
+    expect(missingAudit.status).toBe(404);
   });
 
   it("supports Google Gmail auth provider discovery and Gmail session sign-in", async () => {

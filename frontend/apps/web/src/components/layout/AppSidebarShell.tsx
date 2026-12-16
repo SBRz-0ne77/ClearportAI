@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -28,6 +28,18 @@ export const dashboardNav = [
 export function AppSidebarShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { isOpen, mobileOpen, setIsOpen, setMobileOpen } = useSidebarStore();
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 767px)");
+    const sync = () => setIsMobile(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  const effectiveExpanded = isMobile ? mobileOpen : isOpen;
 
   // Keep auth pages focused without workspace sidebar chrome
   if (pathname === "/login" || pathname === "/register") {
@@ -101,10 +113,10 @@ export function AppSidebarShell({ children }: { children: ReactNode }) {
           <button
             type="button"
             onClick={handleToggle}
-            aria-expanded={mobileOpen || isOpen}
+            aria-expanded={effectiveExpanded}
             aria-controls="dashboard-left-sidebar"
-            aria-label={isOpen || mobileOpen ? "Hide Dashboard" : "Show Dashboard"}
-            title={isOpen || mobileOpen ? "Hide Dashboard" : "Show Dashboard"}
+            aria-label={effectiveExpanded ? "Hide Dashboard" : "Show Dashboard"}
+            title={effectiveExpanded ? "Hide Dashboard" : "Show Dashboard"}
             className="rounded-md p-1.5 text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
           >
             <PanelLeftClose

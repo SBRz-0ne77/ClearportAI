@@ -194,7 +194,6 @@ export const tradeRepo = {
         updatedAt: new Date().toISOString(),
       };
       store.shipments.set(shipment.id, shipment);
-      store.audits.set(shipment.id, store.buildDefaultAudit(shipment));
       return { shipment };
     }
 
@@ -500,9 +499,8 @@ export const tradeRepo = {
     if (!shipment) return null;
 
     if (!isDatabaseEnabled()) {
-      const existing = store.audits.get(shipment.id) ?? store.buildDefaultAudit(shipment);
-      store.audits.set(shipment.id, existing);
-      return existing;
+      await store.ensureSeeded();
+      return store.audits.get(shipment.id) ?? null;
     }
 
     return withOrgContext(orgId, async (tx) => {
