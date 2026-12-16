@@ -9,7 +9,6 @@ import { Anchor } from "lucide-react";
 import { toast } from "sonner";
 import { loginSchema, type LoginInput, type SessionUser } from "@clearport/contracts";
 import { apiRequest } from "@/lib/api-client";
-import { GoogleGmailAuthButton } from "@/components/auth/GoogleGmailAuthButton";
 import { useSessionStore } from "@/stores/use-session-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,7 +18,6 @@ export default function LoginPage() {
   const router = useRouter();
   const setUser = useSessionStore((s) => s.setUser);
   const [formError, setFormError] = useState<string | null>(null);
-  const [googleAvailable, setGoogleAvailable] = useState(false);
 
   const {
     register,
@@ -73,18 +71,6 @@ export default function LoginPage() {
         <p className="mt-1 text-sm text-muted-foreground">
           Access your shipments, L/C audits, and port congestion forecasts.
         </p>
-
-        <div className="mt-6">
-          <GoogleGmailAuthButton mode="login" onAvailabilityChange={setGoogleAvailable} />
-        </div>
-
-        {googleAvailable && (
-          <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            <span className="font-mono uppercase tracking-wider">or work email</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
-        )}
 
         {formError && (
           <div
