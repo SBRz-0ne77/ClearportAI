@@ -17,11 +17,7 @@ export function InAppHeader() {
   };
 
   return (
-    <header className="flex items-center justify-between border-b bg-background/90 px-6 py-3 backdrop-blur">
-      <p className="font-mono text-xs text-muted-foreground">
-        Chattogram · yard 38,000 TEU · free time 4 days
-      </p>
-
+    <header className="flex items-center justify-end border-b bg-background/90 px-6 py-3 backdrop-blur">
       <div className="flex items-center gap-3 text-sm">
         <Button
           type="button"
