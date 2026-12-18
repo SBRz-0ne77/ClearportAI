@@ -2,12 +2,7 @@ import { Router } from "express";
 import { approveAuditSchema, createAuditSchema } from "@clearport/contracts";
 import { notFound } from "../../lib/http-error.js";
 import { sendSuccess } from "../../lib/response.js";
-import {
-  requireAuth,
-  requireRole,
-  resolveReadOrgId,
-  verifyCsrf,
-} from "../../middleware/auth.js";
+import { requireAuth, requireRole, verifyCsrf } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { jobQueue } from "../../queues/job-queue.js";
 import { authRepo } from "../../repositories/auth.repo.js";
@@ -15,38 +10,51 @@ import { tradeRepo } from "../../repositories/trade.repo.js";
 
 export const complianceRouter = Router();
 
-complianceRouter.post("/", validateBody(createAuditSchema), async (req, res) => {
-  const orgId = await resolveReadOrgId(req);
-  if (!orgId) throw notFound("Organization not found.");
-  const targetId = req.body.shipmentId;
+complianceRouter.post(
+  "/",
+  requireAuth,
+  verifyCsrf,
+  validateBody(createAuditSchema),
+  async (req, res) => {
+    const orgId = req.sessionUser!.organizationId;
+    const targetId = req.body.autoCreateShipment ? undefined : req.body.shipmentId;
 
-  const created = await tradeRepo.createOrQueueAudit(orgId, targetId, req.body.files);
-  if (!created) {
-    throw notFound(`Shipment '${targetId ?? "default"}' not found.`);
-  }
+    const created = await tradeRepo.createOrQueueAudit(
+      orgId,
+      targetId,
+      req.body.files,
+      Boolean(req.body.autoCreateShipment),
+    );
+    if (!created) {
+      throw notFound(`Shipment '${targetId ?? "default"}' not found.`);
+    }
 
-  await jobQueue.enqueueAudit({
-    auditId: created.dbAuditId,
-    organizationId: orgId,
-    shipmentId: created.dbShipmentId,
-  });
+    await jobQueue.enqueueAudit({
+      auditId: created.dbAuditId,
+      organizationId: orgId,
+      shipmentId: created.dbShipmentId,
+      documentContext: created.documentContext,
+    });
 
-  await authRepo.recordAuditLog({
-    organizationId: orgId,
-    actorEmail: req.sessionUser?.email ?? "demo@meghnaapparels.com",
-    action: "AUDIT_STARTED",
-    resource: `audit:${created.audit.id}`,
-    requestId: req.requestId ?? "unknown",
-    metadata: { fileCount: req.body.files.length },
-  });
+    await authRepo.recordAuditLog({
+      organizationId: orgId,
+      actorEmail: req.sessionUser!.email,
+      action: "AUDIT_STARTED",
+      resource: `audit:${created.audit.id}`,
+      requestId: req.requestId ?? "unknown",
+      metadata: {
+        fileCount: req.body.files.length,
+        autoCreatedShipment: Boolean(req.body.autoCreateShipment),
+      },
+    });
 
-  sendSuccess(req, res, { audit: created.audit }, 201);
-});
+    sendSuccess(req, res, { audit: created.audit }, 201);
+  },
+);
 
-complianceRouter.get("/:id", async (req, res) => {
-  const orgId = await resolveReadOrgId(req);
-  const id = req.params.id ?? "";
-  if (!orgId) throw notFound(`Audit '${id}' not found in your organization.`);
+complianceRouter.get("/:id", requireAuth, async (req, res) => {
+  const orgId = req.sessionUser!.organizationId;
+  const id = String(req.params.id ?? "");
   const audit = await tradeRepo.getAudit(orgId, id);
   if (!audit) {
     throw notFound(`Audit '${id}' not found in your organization.`);
@@ -54,10 +62,9 @@ complianceRouter.get("/:id", async (req, res) => {
   sendSuccess(req, res, { audit });
 });
 
-complianceRouter.get("/:id/status", async (req, res) => {
-  const orgId = await resolveReadOrgId(req);
-  const id = req.params.id ?? "";
-  if (!orgId) throw notFound(`Audit '${id}' not found.`);
+complianceRouter.get("/:id/status", requireAuth, async (req, res) => {
+  const orgId = req.sessionUser!.organizationId;
+  const id = String(req.params.id ?? "");
   const audit = await tradeRepo.getAudit(orgId, id);
   if (!audit) throw notFound(`Audit '${id}' not found.`);
 
@@ -69,10 +76,9 @@ complianceRouter.get("/:id/status", async (req, res) => {
   });
 });
 
-complianceRouter.post("/:id/corrected-draft", async (req, res) => {
-  const orgId = await resolveReadOrgId(req);
-  const id = req.params.id ?? "";
-  if (!orgId) throw notFound(`Audit '${id}' not found.`);
+complianceRouter.post("/:id/corrected-draft", requireAuth, verifyCsrf, async (req, res) => {
+  const orgId = req.sessionUser!.organizationId;
+  const id = String(req.params.id ?? "");
   const audit = await tradeRepo.applyCorrectedDraft(orgId, id);
   if (!audit) {
     throw notFound(`Audit '${id}' not found.`);

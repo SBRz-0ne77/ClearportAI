@@ -242,6 +242,7 @@ export function GlobalAIAssistant() {
                   variant="ghost"
                   size="icon"
                   className="size-7 text-ink-foreground/80 hover:bg-ink-foreground/10 hover:text-ink-foreground"
+                  aria-label={expanded ? "Compact assistant panel" : "Expand assistant panel"}
                   title={expanded ? "Compact panel" : "Expand panel"}
                   onClick={toggleExpanded}
                 >
@@ -252,6 +253,7 @@ export function GlobalAIAssistant() {
                   variant="ghost"
                   size="icon"
                   className="size-7 text-ink-foreground/80 hover:bg-ink-foreground/10 hover:text-ink-foreground"
+                  aria-label="Start new conversation"
                   title="New conversation"
                   onClick={() => resetThread(agent.id)}
                   disabled={busy}
@@ -263,6 +265,7 @@ export function GlobalAIAssistant() {
                   variant="ghost"
                   size="icon"
                   className="size-7 text-ink-foreground/80 hover:bg-ink-foreground/10 hover:text-ink-foreground"
+                  aria-label="Close ClearPort AI Assistant"
                   title="Close (Esc)"
                   onClick={close}
                 >
@@ -369,6 +372,9 @@ export function GlobalAIAssistant() {
           >
             <div className="flex gap-2">
               <Textarea
+                id="clearport-ai-prompt"
+                name="prompt"
+                aria-label={`Message ${agent.name}`}
                 ref={inputRef}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -382,7 +388,14 @@ export function GlobalAIAssistant() {
                   }
                 }}
               />
-              <Button type="submit" size="icon" className="size-11 shrink-0" disabled={busy || !input.trim()}>
+              <Button
+                type="submit"
+                size="icon"
+                aria-label="Send message"
+                title="Send message"
+                className="size-11 shrink-0"
+                disabled={busy || !input.trim()}
+              >
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <SendHorizonal className="size-4" />}
               </Button>
             </div>

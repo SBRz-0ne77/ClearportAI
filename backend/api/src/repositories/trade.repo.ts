@@ -6,12 +6,37 @@ import type {
   ShipmentQuery,
 } from "@clearport/contracts";
 import { isDatabaseEnabled, prisma, withOrgContext } from "../lib/prisma.js";
+import { parseFieldsFromPacketFiles } from "../lib/document-parser.js";
 import {
   AUDIT_PIPELINE_STEPS,
   LATEST_PORT_SNAPSHOT,
   store,
   type StoredDocument,
 } from "./store.js";
+
+function isField45ADiscrepancy(d: { field: string; rule: string; document: string }): boolean {
+  const hay = `${d.field} ${d.rule} ${d.document}`.toLowerCase();
+  return /45a|description|18\(c\)|goods/.test(hay);
+}
+
+function summarizeDocsAfterChange(
+  discrepancies: Array<{ severity: string; resolved: boolean }>,
+  humanApproved: boolean,
+): { docsSummary: string; risk: "high" | "medium" | "low" } {
+  const open = discrepancies.filter((d) => !d.resolved);
+  const highCount = open.filter((d) => d.severity === "high").length;
+  if (open.length === 0) {
+    return {
+      docsSummary: humanApproved ? "Approved · Clean" : "Clean packet",
+      risk: "low",
+    };
+  }
+  const label = `${open.length} ${open.length === 1 ? "issue" : "issues"}`;
+  return {
+    docsSummary: humanApproved ? `Approved · ${label}` : label,
+    risk: highCount > 0 ? "high" : "medium",
+  };
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -169,7 +194,6 @@ export const tradeRepo = {
         updatedAt: new Date().toISOString(),
       };
       store.shipments.set(shipment.id, shipment);
-      store.audits.set(shipment.id, store.buildDefaultAudit(shipment));
       return { shipment };
     }
 
@@ -335,68 +359,97 @@ export const tradeRepo = {
     orgId: string,
     shipmentIdOrRef?: string,
     files?: Array<{ documentType: string; fileName: string; extractedText?: string }>,
+    autoCreateShipment = false,
   ): Promise<{
     audit: AuditResultDto;
     dbAuditId: string;
     dbShipmentId: string;
+    documentContext: string;
   } | null> {
-    let shipment = shipmentIdOrRef ? await this.getShipment(orgId, shipmentIdOrRef) : null;
-
-    if (!isDatabaseEnabled()) {
-      await store.ensureSeeded();
-      if (!shipment) {
-        const first = Array.from(store.shipments.values()).find((s) => s.organizationId === orgId);
-        if (!first) return null;
-        shipment = { ...first, dbId: first.id };
-      }
-      const audit = store.buildDefaultAudit(shipment);
-      audit.status = "processing";
-      audit.stepIndex = 0;
-      audit.steps = [...AUDIT_PIPELINE_STEPS];
-      store.audits.set(audit.id, audit);
-      return { audit, dbAuditId: audit.id, dbShipmentId: shipment.id };
-    }
-
-    if (!shipment) {
-      // Auto-resolve to org's first shipment, or create one for the uploaded packet
-      const existingList = await this.listShipments(orgId, { page: 1, limit: 1 });
-      if (existingList.shipments[0]) {
-        shipment = await this.getShipment(orgId, existingList.shipments[0].shipmentReference);
-      } else {
-        const autoRef = `SHP-${crypto.randomInt(3000, 9999)}`;
-        const createdShipment = await this.createShipment(orgId, {
-          shipmentReference: autoRef,
-          buyer: "Pending Buyer Verification",
-          product: files?.[0]?.fileName ?? "Uploaded Trade Packet",
-          port: "Chattogram",
-          eta: "Pending",
-          lcExpiry: "Pending",
-          valueUsd: 50000,
-          freeStorageDays: 4,
-        });
-        if (createdShipment.shipment) {
-          shipment = await this.getShipment(orgId, createdShipment.shipment.shipmentReference);
-        }
-      }
-    }
-    if (!shipment) return null;
-
-    const combinedText = (files ?? [])
+    const packetFiles = files ?? [];
+    const parsed = parseFieldsFromPacketFiles(packetFiles);
+    const combinedText = packetFiles
       .map((f) => (f.extractedText ? `[${f.documentType} - ${f.fileName}]\n${f.extractedText}` : ""))
       .filter(Boolean)
       .join("\n\n");
+
+    let shipment =
+      !autoCreateShipment && shipmentIdOrRef
+        ? await this.getShipment(orgId, shipmentIdOrRef)
+        : null;
+
+    if (!shipment && (autoCreateShipment || !shipmentIdOrRef)) {
+      const candidateRef = parsed.shipmentReference
+        ? `${parsed.shipmentReference}`
+        : `SHP-${crypto.randomInt(3000, 9999)}`;
+      const existingByRef = await this.getShipment(orgId, candidateRef);
+      const finalRef = existingByRef ? `${candidateRef}-${crypto.randomInt(10, 99)}` : candidateRef;
+      const createdShipment = await this.createShipment(orgId, {
+        shipmentReference: finalRef,
+        buyer: parsed.buyer ?? "Uploaded Packet Buyer",
+        product: (parsed.product ?? packetFiles[0]?.fileName ?? "Trade Document Packet").slice(0, 180),
+        port: parsed.port ?? "Chattogram",
+        eta: parsed.blOnBoardDate ?? "Nov 26",
+        lcExpiry: parsed.lcLatestShipmentDate ?? "Nov 30",
+        valueUsd: parsed.valueUsd ?? 75000,
+        freeStorageDays: 4,
+      });
+      if (createdShipment.shipment) {
+        shipment = await this.getShipment(orgId, createdShipment.shipment.shipmentReference);
+      }
+    }
+
+    if (!shipment) return null;
+
+    const initialLc45A =
+      parsed.lcField45A ??
+      (parsed.isPortOrCustomsCircular
+        ? `Bangladesh Port / Customs Regulatory Review (${packetFiles[0]?.fileName ?? "Circular"})`
+        : shipment.product.toUpperCase());
+    const initialInvoiceDesc =
+      parsed.invoiceDescription ??
+      (parsed.isPortOrCustomsCircular
+        ? `Regulatory Circular: ${packetFiles[0]?.fileName ?? "Document"}`
+        : shipment.product);
+
+    if (!isDatabaseEnabled()) {
+      await store.ensureSeeded();
+      const audit: AuditResultDto = {
+        id: shipment.shipmentReference,
+        shipmentId: shipment.shipmentReference,
+        buyer: shipment.buyer,
+        product: shipment.product,
+        status: "processing",
+        stepIndex: 0,
+        steps: [...AUDIT_PIPELINE_STEPS],
+        lcField45A: initialLc45A,
+        invoiceDescription: initialInvoiceDesc,
+        correctedInvoiceDescription: initialLc45A,
+        correctedDraftApplied: false,
+        humanApproved: false,
+        auditDurationSeconds: 1,
+        estimatedFeesAvoidedUsd: 0,
+        discrepancies: [],
+        hsCodes: [],
+      };
+      store.audits.set(audit.id, audit);
+      return {
+        audit,
+        dbAuditId: audit.id,
+        dbShipmentId: shipment.id,
+        documentContext: combinedText,
+      };
+    }
 
     return withOrgContext(orgId, async (tx) => {
       const created = await tx.documentAudit.create({
         data: {
           organizationId: orgId,
-          shipmentId: shipment.dbId,
+          shipmentId: shipment!.dbId,
           status: "queued",
-          lcField45A: combinedText
-            ? combinedText.slice(0, 600)
-            : `MEN'S 100% COTTON KNITTED POLO SHIRTS, ${shipment.product.toUpperCase()}`,
-          invoiceDescription: `Uploaded packet (${(files ?? []).map((f) => f.fileName).join(", ") || shipment.product})`,
-          correctedInvoiceDesc: `Pending AI audit review`,
+          lcField45A: initialLc45A,
+          invoiceDescription: initialInvoiceDesc,
+          correctedInvoiceDesc: initialLc45A,
         },
       });
       await tx.backgroundJob.create({
@@ -407,17 +460,17 @@ export const tradeRepo = {
           status: "queued",
           payload: {
             auditId: created.id,
-            shipmentId: shipment.dbId,
+            shipmentId: shipment!.dbId,
             documentContext: combinedText,
           },
         },
       });
 
       const audit: AuditResultDto = {
-        id: shipment.shipmentReference,
-        shipmentId: shipment.shipmentReference,
-        buyer: shipment.buyer,
-        product: shipment.product,
+        id: shipment!.shipmentReference,
+        shipmentId: shipment!.shipmentReference,
+        buyer: shipment!.buyer,
+        product: shipment!.product,
         status: "processing",
         stepIndex: 0,
         steps: [...AUDIT_PIPELINE_STEPS],
@@ -432,7 +485,12 @@ export const tradeRepo = {
         discrepancies: [],
         hsCodes: [],
       };
-      return { audit, dbAuditId: created.id, dbShipmentId: shipment.dbId };
+      return {
+        audit,
+        dbAuditId: created.id,
+        dbShipmentId: shipment!.dbId,
+        documentContext: combinedText,
+      };
     });
   },
 
@@ -441,9 +499,8 @@ export const tradeRepo = {
     if (!shipment) return null;
 
     if (!isDatabaseEnabled()) {
-      const existing = store.audits.get(shipment.id) ?? store.buildDefaultAudit(shipment);
-      store.audits.set(shipment.id, existing);
-      return existing;
+      await store.ensureSeeded();
+      return store.audits.get(shipment.id) ?? null;
     }
 
     return withOrgContext(orgId, async (tx) => {
@@ -513,7 +570,19 @@ export const tradeRepo = {
       const audit = store.audits.get(shipmentIdOrRef);
       if (!audit) return null;
       audit.correctedDraftApplied = true;
-      if (audit.discrepancies[0]) audit.discrepancies[0].resolved = true;
+      let resolvedAny = false;
+      for (const d of audit.discrepancies) {
+        if (isField45ADiscrepancy(d)) {
+          d.resolved = true;
+          resolvedAny = true;
+        }
+      }
+      if (!resolvedAny && audit.discrepancies[0]) {
+        audit.discrepancies[0].resolved = true;
+      }
+      const sync = summarizeDocsAfterChange(audit.discrepancies, audit.humanApproved);
+      shipment.docsSummary = sync.docsSummary;
+      shipment.risk = sync.risk;
       return audit;
     }
 
@@ -531,12 +600,33 @@ export const tradeRepo = {
         where: { id: latest.id },
         data: { correctedDraftApplied: true },
       });
-      if (latest.discrepancies[0]) {
-        await tx.auditDiscrepancy.update({
-          where: { id: latest.discrepancies[0].id },
+
+      const matchingIds = latest.discrepancies
+        .filter((d) => isField45ADiscrepancy(d))
+        .map((d) => d.id);
+      const idsToResolve =
+        matchingIds.length > 0
+          ? matchingIds
+          : latest.discrepancies[0]
+            ? [latest.discrepancies[0].id]
+            : [];
+
+      if (idsToResolve.length > 0) {
+        await tx.auditDiscrepancy.updateMany({
+          where: { id: { in: idsToResolve } },
           data: { resolved: true },
         });
       }
+
+      const updatedDiscrepancies = latest.discrepancies.map((d) => ({
+        severity: d.severity,
+        resolved: d.resolved || idsToResolve.includes(d.id),
+      }));
+      const sync = summarizeDocsAfterChange(updatedDiscrepancies, latest.humanApproved);
+      await tx.shipment.update({
+        where: { id: shipment.dbId },
+        data: { docsSummary: sync.docsSummary, risk: sync.risk },
+      });
     });
 
     return this.getAudit(orgId, shipmentIdOrRef);
@@ -550,6 +640,9 @@ export const tradeRepo = {
       if (!audit) return null;
       audit.humanApproved = true;
       audit.approvedAt = new Date().toISOString();
+      const sync = summarizeDocsAfterChange(audit.discrepancies, true);
+      shipment.docsSummary = sync.docsSummary;
+      shipment.risk = sync.risk;
       return audit;
     }
 
@@ -560,11 +653,17 @@ export const tradeRepo = {
       const latest = await tx.documentAudit.findFirst({
         where: { organizationId: orgId, shipmentId: shipment.dbId },
         orderBy: { createdAt: "desc" },
+        include: { discrepancies: true },
       });
       if (!latest) return;
       await tx.documentAudit.update({
         where: { id: latest.id },
         data: { humanApproved: true, approvedAt: new Date() },
+      });
+      const sync = summarizeDocsAfterChange(latest.discrepancies, true);
+      await tx.shipment.update({
+        where: { id: shipment.dbId },
+        data: { docsSummary: sync.docsSummary, risk: sync.risk },
       });
     });
 

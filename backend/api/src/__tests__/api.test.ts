@@ -34,6 +34,14 @@ describe("ClearPort Express.js 5 API Gateway", () => {
     expect(res.body.error.details.length).toBeGreaterThan(0);
   });
 
+  it("blocks unauthenticated dashboard and shipment reads (BUG-002)", async () => {
+    const dash = await request(app).get("/api/v1/dashboard/summary");
+    expect(dash.status).toBe(401);
+
+    const shp = await request(app).get("/api/v1/shipments");
+    expect(shp.status).toBe(401);
+  });
+
   it("authenticates with Argon2id + HTTP-only cookie, enforces CSRF, RBAC, and tenant isolation", async () => {
     // 1. Owner login (Meghna Apparels)
     const ownerAgent = request.agent(app);
@@ -76,29 +84,163 @@ describe("ClearPort Express.js 5 API Gateway", () => {
     expect(forbiddenInvite.status).toBe(403);
   });
 
-  it("returns dashboard summary, port forecast, and cost optimizer recommendations", async () => {
-    const dash = await request(app).get("/api/v1/dashboard/summary");
+  it("returns authenticated dashboard summary, port-aware forecast with valid dates, and non-contradictory cost optimizer", async () => {
+    const agent = request.agent(app);
+    const login = await agent
+      .post("/api/v1/auth/login")
+      .send({ email: "rahim@meghnaapparels.com", password: "ClearPort2026!" });
+    expect(login.status).toBe(200);
+
+    const dash = await agent.get("/api/v1/dashboard/summary");
     expect(dash.status).toBe(200);
     expect(dash.body.data.shipments.length).toBeGreaterThanOrEqual(5);
 
-    const forecast = await request(app).post("/api/v1/ports/forecast").send({
+    // BUG-005 & BUG-006: Port selection changes probability, gate-out is always > ETA, Dec rollover works
+    const ctgForecast = await request(app).post("/api/v1/ports/forecast").send({
       port: "Chattogram",
-      vesselEtaDay: 24,
+      vesselEtaDay: 28,
       yardTeu: 38000,
-      freeStorageDays: 4,
+      freeStorageDays: 5,
       lcLatestShipmentDay: 29,
     });
-    expect(forecast.status).toBe(200);
-    expect(forecast.body.data.probability).toBeGreaterThanOrEqual(50);
+    expect(ctgForecast.status).toBe(200);
+    const ctgTimeline = ctgForecast.body.data.timeline as Array<{
+      day: number;
+      dateLabel: string;
+      label: string;
+    }>;
+    const gateOut = ctgTimeline.find((t) => t.label.startsWith("Expected gate-out"));
+    const freeEnds = ctgTimeline.find((t) => t.label === "Free time ends");
+    expect(gateOut!.day).toBeGreaterThan(28);
+    expect(freeEnds!.dateLabel).toBe("Dec 3");
 
-    const opt = await request(app).post("/api/v1/finance/optimize").send({
-      shipmentId: "SHP-2411",
-      amendmentFeeUsd: 120,
-      delayDays: 4,
-      dailyStorageRiskUsd: 180,
+    const monglaForecast = await request(app).post("/api/v1/ports/forecast").send({
+      port: "Mongla",
+      vesselEtaDay: 20,
+      yardTeu: 12000,
+      freeStorageDays: 5,
+      lcLatestShipmentDay: 28,
     });
-    expect(opt.status).toBe(200);
-    expect(opt.body.data.recommendedScenario.id).toBe("icd-drayage");
+    expect(monglaForecast.status).toBe(200);
+    const monglaGateOut = (
+      monglaForecast.body.data.timeline as Array<{ day: number; label: string }>
+    ).find((t) => t.label.startsWith("Expected gate-out"));
+    expect(monglaGateOut!.day).toBeGreaterThan(20);
+    expect(monglaForecast.body.data.probability).not.toBe(ctgForecast.body.data.probability);
+
+    // BUG-013: Dynamic Cost Optimizer recommendation & summary when L/C amendment is cheapest
+    const cheapAmend = await agent.post("/api/v1/finance/optimize").send({
+      shipmentId: "SHP-2411",
+      amendmentFeeUsd: 10,
+      delayDays: 1,
+      dailyStorageRiskUsd: 50,
+    });
+    expect(cheapAmend.status).toBe(200);
+    expect(cheapAmend.body.data.recommendedScenario.id).toBe("lc-amendment");
+    expect(cheapAmend.body.data.decisionSummary).toContain("L/C amendment + 1-day delay");
+    expect(cheapAmend.body.data.decisionSummary).not.toContain("risks a buyer discount");
+    expect(cheapAmend.body.data.recommendedScenario.note).toContain("1 day of storage risk");
+  });
+
+  it("extracts real uploaded document text, auto-creates shipment, audits dynamically, and syncs docsSummary (BUG-001, BUG-009, BUG-014)", async () => {
+    const agent = request.agent(app);
+    const login = await agent
+      .post("/api/v1/auth/login")
+      .send({ email: "rahim@meghnaapparels.com", password: "ClearPort2026!" });
+    const csrfToken = login.body.data.user.csrfToken as string;
+
+    // 1. Test /documents/extract with real text file upload
+    const extractRes = await agent
+      .post("/api/v1/documents/extract")
+      .attach(
+        "file",
+        Buffer.from(
+          "SWIFT MT700\nShipment Reference: SHP-7701\nApplicant: Nordic Knitwear AB\n:45A: Description of Goods: MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00\n",
+        ),
+        { filename: "LC_SHP-7701.txt", contentType: "text/plain" },
+      );
+    expect(extractRes.status).toBe(200);
+    expect(extractRes.body.data.detectedDocType).toBe("SWIFT MT700 Letter of Credit");
+    expect(extractRes.body.data.extractedText).toContain("MEN'S 100% COTTON KNITTED POLO SHIRTS");
+
+    // 2. Run dynamic audit with autoCreateShipment=true
+    const createAudit = await agent
+      .post("/api/v1/audits")
+      .set("X-CSRF-Token", csrfToken)
+      .send({
+        autoCreateShipment: true,
+        files: [
+          {
+            documentType: "SWIFT MT700 Letter of Credit",
+            fileName: "LC_SHP-7701.txt",
+            extractedText:
+              "Shipment Reference: SHP-7701\nApplicant: Nordic Knitwear AB\nPort of Loading: Chattogram\n:44C: Latest Date of Shipment: Nov 29, 2026\n:45A: Description of Goods: MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00",
+          },
+          {
+            documentType: "Commercial Invoice",
+            fileName: "CI_SHP-7701.txt",
+            extractedText:
+              "Buyer: Nordic Knitwear AB\nGoods Description: Mens cotton polo shirts, knitted\nDeclared HS Code: 6109.10.00",
+          },
+          {
+            documentType: "Packing List",
+            fileName: "PL_SHP-7701.txt",
+            extractedText: "Gross Weight: 4,820 kg",
+          },
+          {
+            documentType: "Bill of Lading",
+            fileName: "BL_SHP-7701.txt",
+            extractedText: "Shipped on Board Date: Nov 30, 2026\nGross Weight: 4,280 kg",
+          },
+        ],
+      });
+    expect(createAudit.status).toBe(201);
+    const createdId = createAudit.body.data.audit.id as string;
+    expect(createdId).toContain("SHP-7701");
+
+    // 3. Verify real extracted Field 45A (no filename string) & real discrepancies
+    const auditRes = await agent.get(`/api/v1/audits/${createdId}`);
+    expect(auditRes.status).toBe(200);
+    expect(auditRes.body.data.audit.lcField45A).toContain("MEN'S 100% COTTON KNITTED POLO SHIRTS");
+    expect(auditRes.body.data.audit.invoiceDescription).toBe("Mens cotton polo shirts, knitted");
+    expect(auditRes.body.data.audit.invoiceDescription).not.toContain("Uploaded packet");
+    expect(auditRes.body.data.audit.discrepancies.length).toBeGreaterThanOrEqual(2);
+    expect(auditRes.body.data.audit.hsCodes[0].suggested).toBe("6105.10.00");
+
+    // 4. Verify shipment docsSummary synced from Pending audit to issue count
+    const shpRes = await agent.get(`/api/v1/shipments/${createdId}`);
+    expect(shpRes.status).toBe(200);
+    expect(shpRes.body.data.shipment.docsSummary).toMatch(/issue/i);
+
+    // 5. Apply corrected draft & verify Field 45A discrepancies are resolved
+    const draftRes = await agent
+      .post(`/api/v1/audits/${createdId}/corrected-draft`)
+      .set("X-CSRF-Token", csrfToken)
+      .send({});
+    expect(draftRes.status).toBe(200);
+    expect(draftRes.body.data.audit.correctedDraftApplied).toBe(true);
+    const openField45a = (
+      draftRes.body.data.audit.discrepancies as Array<{ field: string; resolved: boolean }>
+    ).filter((d) => !d.resolved && /description|45a/i.test(d.field));
+    expect(openField45a.length).toBe(0);
+
+    // 6. BUG-007: Unaudited newly created shipment returns 404 (never fabricates fake audit)
+    const createUnaudited = await agent
+      .post("/api/v1/shipments")
+      .set("X-CSRF-Token", csrfToken)
+      .send({
+        shipmentReference: "SHP-9051",
+        buyer: "EuroStyle GmbH",
+        product: "Cotton Denim Jeans",
+        port: "Mongla",
+        eta: "Dec 20",
+        lcExpiry: "Dec 28",
+        valueUsd: 62000,
+        freeStorageDays: 4,
+      });
+    expect(createUnaudited.status).toBe(201);
+    const missingAudit = await agent.get("/api/v1/audits/SHP-9051");
+    expect(missingAudit.status).toBe(404);
   });
 
   it("supports Google Gmail auth provider discovery and Gmail session sign-in", async () => {
@@ -120,8 +262,13 @@ describe("ClearPort Express.js 5 API Gateway", () => {
     expect(gmailRes.body.data.user.csrfToken).toBeTruthy();
   });
 
-  it("streams ClearPort AI assistant responses from Express /api/v1/ai/chat", async () => {
-    const res = await request(app)
+  it("streams ClearPort AI assistant responses from Express /api/v1/ai/chat with active audit context (BUG-010)", async () => {
+    const agent = request.agent(app);
+    await agent
+      .post("/api/v1/auth/login")
+      .send({ email: "rahim@meghnaapparels.com", password: "ClearPort2026!" });
+
+    const res = await agent
       .post("/api/v1/ai/chat")
       .send({
         agentId: "lc-auditor",

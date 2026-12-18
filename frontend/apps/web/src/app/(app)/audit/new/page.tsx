@@ -1,15 +1,28 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { Check, FileText, Loader2, Upload } from "lucide-react";
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  FolderUp,
+  Loader2,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { toast } from "sonner";
 import type { AuditResultDto, ShipmentDto } from "@clearport/contracts";
 import { apiRequest } from "@/lib/api-client";
+import { COMPETITION_PACKET_PRESETS } from "@/lib/competition-packets";
+import { WorkspaceAuthGate } from "@/components/auth/WorkspaceAuthGate";
 import { PageHeader } from "@/components/shared/RiskBadge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { useSessionStore } from "@/stores/use-session-store";
+import { cn } from "@/lib/utils";
 
 const docTypes = [
   "SWIFT MT700 Letter of Credit",
@@ -17,22 +30,33 @@ const docTypes = [
   "Packing List",
   "Bill of Lading",
   "Certificate of Origin",
+  "Bangladesh Port / Customs Circular",
 ];
 
-const sampleNames = ["LC_NVK_2411.txt", "CI-2411.pdf", "PL-2411.pdf", "BL-MAEU-88213.pdf", "COO-EPB-2411.pdf"];
+const AUTO_CREATE_VALUE = "__AUTO_CREATE__";
 
 interface UploadedDocState {
   fileName: string;
-  extractedText?: string;
+  extractedText: string;
+  pages?: number;
+  needsOcr?: boolean;
 }
 
-export default function NewAuditPage() {
+function NewAuditContent() {
   const router = useRouter();
-  const csrfToken = useSessionStore((s) => s.user?.csrfToken);
+  const searchParams = useSearchParams();
+  const initialShipmentParam = searchParams.get("shipment") ?? "";
+
+  const { user, loaded: initialized } = useSessionStore();
+  const csrfToken = user?.csrfToken;
   const [shipments, setShipments] = useState<ShipmentDto[]>([]);
-  const [selectedShipmentId, setSelectedShipmentId] = useState<string>("");
+  const [selectedShipmentId, setSelectedShipmentId] = useState<string>(
+    initialShipmentParam || AUTO_CREATE_VALUE,
+  );
   const [files, setFiles] = useState<Record<string, UploadedDocState>>({});
   const [extractingDoc, setExtractingDoc] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [auditState, setAuditState] = useState<{
     id: string;
     stepIndex: number;
@@ -40,18 +64,24 @@ export default function NewAuditPage() {
   } | null>(null);
 
   useEffect(() => {
-    apiRequest<{ shipments: ShipmentDto[] }>("/shipments?limit=20")
+    if (!user) return;
+    apiRequest<{ shipments: ShipmentDto[] }>("/shipments?limit=50")
       .then((res) => {
         setShipments(res.shipments);
-        if (res.shipments[0]) {
+        if (initialShipmentParam) {
+          setSelectedShipmentId(initialShipmentParam);
+        } else if (res.shipments[0]) {
           setSelectedShipmentId(res.shipments[0].shipmentReference);
+        } else {
+          setSelectedShipmentId(AUTO_CREATE_VALUE);
         }
       })
       .catch(() => undefined);
-  }, []);
+  }, [user, initialShipmentParam]);
 
-  const handleFileUpload = async (docType: string, file: File) => {
-    setExtractingDoc(docType);
+  const extractSingleFile = async (file: File, forcedDocType?: string) => {
+    const label = forcedDocType ?? file.name;
+    setExtractingDoc(label);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -63,26 +93,42 @@ export default function NewAuditPage() {
       });
       const json = (await res.json()) as {
         success: boolean;
-        data?: { fileName: string; extractedText: string; pages: number; needsOcr?: boolean };
+        data?: {
+          fileName: string;
+          extractedText: string;
+          pages: number;
+          needsOcr?: boolean;
+          detectedDocType?: string;
+        };
         error?: { message?: string };
       };
       if (!res.ok || !json.success || !json.data) {
         throw new Error(json.error?.message ?? "Failed to extract document text");
       }
+
+      const targetSlot =
+        forcedDocType ??
+        (json.data.detectedDocType && docTypes.includes(json.data.detectedDocType)
+          ? json.data.detectedDocType
+          : "Commercial Invoice");
+
       setFiles((prev) => ({
         ...prev,
-        [docType]: {
+        [targetSlot]: {
           fileName: json.data!.fileName,
           extractedText: json.data!.extractedText,
+          pages: json.data!.pages,
+          needsOcr: json.data!.needsOcr,
         },
       }));
+
       if (json.data.needsOcr) {
         toast.warning(
-          `Loaded ${json.data.fileName} — scanned or legacy-encoded PDF detected (limited embedded text; full OCR runs on the AI service).`,
+          `Loaded ${json.data.fileName} into ${targetSlot} — scanned/image PDF detected with limited embedded text.`,
         );
       } else {
         toast.success(
-          `Loaded ${json.data.fileName} (${json.data.pages} page${json.data.pages > 1 ? "s" : ""})`,
+          `Extracted ${json.data.fileName} (${json.data.pages} page${json.data.pages > 1 ? "s" : ""}, ${json.data.extractedText.length.toLocaleString()} chars) → ${targetSlot}`,
         );
       }
     } catch (err) {
@@ -92,21 +138,38 @@ export default function NewAuditPage() {
     }
   };
 
-  const loadSample = () => {
-    setFiles(
-      Object.fromEntries(
-        docTypes.map((d, i) => [d, { fileName: sampleNames[i] ?? "sample.pdf" }]),
-      ),
-    );
+  const handleBulkFiles = async (fileList: FileList | File[]) => {
+    const arr = Array.from(fileList).slice(0, 6);
+    for (const f of arr) {
+      await extractSingleFile(f);
+    }
+  };
+
+  const loadPreset = (presetId: string) => {
+    const preset = COMPETITION_PACKET_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    const next: Record<string, UploadedDocState> = {};
+    for (const d of preset.documents) {
+      next[d.documentType] = {
+        fileName: d.fileName,
+        extractedText: d.extractedText,
+        pages: 1,
+        needsOcr: false,
+      };
+    }
+    setFiles(next);
+    setSelectedShipmentId(AUTO_CREATE_VALUE);
+    toast.success(`Loaded "${preset.label}" with full extracted SWIFT/Invoice/B/L text.`);
   };
 
   const runAudit = async () => {
     try {
+      const autoCreate = selectedShipmentId === AUTO_CREATE_VALUE || !selectedShipmentId;
       const { audit } = await apiRequest<{ audit: AuditResultDto }>("/audits", {
         method: "POST",
         body: JSON.stringify({
-          ...(selectedShipmentId ? { shipmentId: selectedShipmentId } : {}),
-          useSamplePacket: Object.values(files).every((f) => !f.extractedText),
+          ...(autoCreate ? { autoCreateShipment: true } : { shipmentId: selectedShipmentId }),
+          useSamplePacket: false,
           files: Object.entries(files).map(([documentType, info]) => ({
             documentType,
             fileName: info.fileName,
@@ -118,26 +181,28 @@ export default function NewAuditPage() {
       setAuditState({ id: audit.id, stepIndex: audit.stepIndex, steps: audit.steps });
 
       const poll = async () => {
-        for (;;) {
-          await new Promise((r) => setTimeout(r, 900));
+        for (let attempt = 0; attempt < 90; attempt++) {
+          await new Promise((r) => setTimeout(r, 850));
           const status = await apiRequest<{
             id: string;
             status: string;
             stepIndex: number;
             steps: string[];
-          }>(`/audits/${audit.id}/status`);
+          }>(`/audits/${encodeURIComponent(audit.id)}/status`);
 
           setAuditState({ id: status.id, stepIndex: status.stepIndex, steps: status.steps });
           if (status.status === "completed") {
-            router.push(`/audit/${status.id}`);
+            router.push(`/audit/${encodeURIComponent(status.id)}`);
             return;
           }
           if (status.status === "failed") {
-            toast.error("Audit job failed.");
+            toast.error("Audit job failed. Please retry.");
             setAuditState(null);
             return;
           }
         }
+        toast.error("Audit timed out. Check the audit status page.");
+        setAuditState(null);
       };
       void poll();
     } catch (err) {
@@ -145,73 +210,191 @@ export default function NewAuditPage() {
     }
   };
 
+  if (!initialized) {
+    return <div className="font-mono text-sm text-muted-foreground">Loading document audit workspace…</div>;
+  }
+
+  if (!user) {
+    return (
+      <WorkspaceAuthGate
+        title="Upload & Audit Trade Documents"
+        description="Sign in or launch the 1-click demo workspace to drop PDFs, DOCX, or SWIFT MT700 packets and run live UCP 600 & Bangladesh NBR HS code audits."
+      />
+    );
+  }
+
   const ready = Object.keys(files).length >= 1 && !extractingDoc;
 
   return (
-    <div className="max-w-4xl">
-      <PageHeader kicker="Document audit" title="Upload a shipment packet">
-        <Button type="button" variant="outline" onClick={loadSample}>
-          Load sample packet
-        </Button>
+    <div className="max-w-5xl">
+      <PageHeader kicker="Dynamic Document Audit" title="Upload any shipment packet">
+        {Object.keys(files).length > 0 && (
+          <Button type="button" variant="ghost" size="sm" onClick={() => setFiles({})}>
+            <Trash2 className="mr-1.5 size-3.5" /> Clear files
+          </Button>
+        )}
       </PageHeader>
 
-      {shipments.length > 0 && (
-        <div className="mb-4 flex items-center gap-3">
-          <label htmlFor="shipment-select" className="text-sm font-medium text-muted-foreground">
-            Target shipment:
-          </label>
-          <select
-            id="shipment-select"
-            value={selectedShipmentId}
-            onChange={(e) => setSelectedShipmentId(e.target.value)}
-            className="rounded-md border bg-card px-3 py-1.5 text-sm"
-          >
-            {shipments.map((s) => (
-              <option key={s.shipmentReference} value={s.shipmentReference}>
-                {s.shipmentReference} — {s.buyer}
-              </option>
-            ))}
-          </select>
+      {/* Competition Multi-Scenario Full-Text Demo Packets */}
+      <div className="mb-6 rounded-xl border bg-card p-4">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="size-4 text-accent" />
+            <p className="text-sm font-semibold">Live Demo Packets (Full Real Trade Text)</p>
+          </div>
+          <span className="font-mono text-[11px] text-muted-foreground">
+            Or drop your own PDF / DOCX / TXT below
+          </span>
         </div>
-      )}
+        <div className="grid gap-2.5 md:grid-cols-3">
+          {COMPETITION_PACKET_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => loadPreset(preset.id)}
+              className="rounded-lg border bg-background/60 p-3 text-left transition-colors hover:border-accent hover:bg-muted/50"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold">{preset.label}</span>
+                <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                  {preset.badge}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{preset.summary}</p>
+            </button>
+          ))}
+        </div>
+      </div>
 
+      {/* Multi-File Drag-and-Drop Auto-Classification Zone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          if (e.dataTransfer.files?.length) {
+            void handleBulkFiles(e.dataTransfer.files);
+          }
+        }}
+        className={cn(
+          "mb-6 flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition-colors",
+          dragOver ? "border-accent bg-accent/10" : "border-border bg-card/60 hover:border-accent/60",
+        )}
+      >
+        <FolderUp className="size-7 text-accent" />
+        <p className="mt-2 text-sm font-medium">
+          Drop multiple PDFs, DOCX, or TXT files here — ClearPort AI auto-classifies each slot
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Supports SWIFT MT700 L/C, Commercial Invoice, Packing List, Bill of Lading, Certificate of Origin, and official BD Port/NBR Circulars
+        </p>
+        <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-3.5 py-1.5 text-xs font-medium hover:border-accent">
+          <Upload className="size-3.5" />
+          <span>Select 1–6 files at once</span>
+          <input
+            type="file"
+            multiple
+            accept=".pdf,.txt,.csv,.docx,.json"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) void handleBulkFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+
+      {/* Target Shipment Selector (including Auto-Create from Dropped Docs) */}
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <label htmlFor="shipment-select" className="text-sm font-medium text-muted-foreground">
+          Target shipment:
+        </label>
+        <select
+          id="shipment-select"
+          value={selectedShipmentId}
+          onChange={(e) => setSelectedShipmentId(e.target.value)}
+          className="rounded-md border bg-card px-3 py-1.5 text-sm"
+        >
+          <option value={AUTO_CREATE_VALUE}>
+            ✨ Auto-create shipment from uploaded documents
+          </option>
+          {shipments.map((s) => (
+            <option key={s.shipmentReference} value={s.shipmentReference}>
+              {s.shipmentReference} — {s.buyer} ({s.port})
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Individual Document Slots with Live Extracted Text Preview */}
       <div className="grid gap-3 sm:grid-cols-2">
-        {docTypes.map((d) => (
-          <label
-            key={d}
-            className="flex cursor-pointer items-center gap-3 rounded-lg border border-dashed bg-card p-4 transition-colors hover:border-accent"
-          >
-            <input
-              type="file"
-              accept=".pdf,.txt,.csv,.doc,.docx"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleFileUpload(d, f);
-              }}
-            />
-            {extractingDoc === d ? (
-              <Loader2 className="size-5 shrink-0 animate-spin text-accent" />
-            ) : files[d] ? (
-              <FileText className="size-5 shrink-0 text-success" />
-            ) : (
-              <Upload className="size-5 shrink-0 text-muted-foreground" />
-            )}
-            <div className="min-w-0">
-              <p className="text-sm font-medium">{d}</p>
-              <p className="truncate font-mono text-xs text-muted-foreground">
-                {extractingDoc === d
-                  ? "Extracting PDF text…"
-                  : (files[d]?.fileName ?? "Drop PDF or click to upload")}
-              </p>
+        {docTypes.map((d) => {
+          const doc = files[d];
+          const isPreviewing = previewDoc === d;
+          return (
+            <div
+              key={d}
+              className="rounded-lg border border-dashed bg-card p-4 transition-colors hover:border-accent"
+            >
+              <label className="flex cursor-pointer items-center gap-3">
+                <input
+                  type="file"
+                  accept=".pdf,.txt,.csv,.docx,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void extractSingleFile(f, d);
+                    e.target.value = "";
+                  }}
+                />
+                {extractingDoc === d ? (
+                  <Loader2 className="size-5 shrink-0 animate-spin text-accent" />
+                ) : doc ? (
+                  <FileText className="size-5 shrink-0 text-success" />
+                ) : (
+                  <Upload className="size-5 shrink-0 text-muted-foreground" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium">{d}</p>
+                  <p className="truncate font-mono text-xs text-muted-foreground">
+                    {extractingDoc === d
+                      ? "Extracting document text…"
+                      : doc
+                        ? `${doc.fileName} · ${doc.extractedText.length.toLocaleString()} chars`
+                        : "Drop PDF/DOCX/TXT or click to upload"}
+                  </p>
+                </div>
+              </label>
+
+              {doc && (
+                <div className="mt-2.5 border-t pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDoc(isPreviewing ? null : d)}
+                    className="inline-flex items-center gap-1 font-mono text-[11px] text-accent hover:underline"
+                  >
+                    {isPreviewing ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
+                    {isPreviewing ? "Hide extracted text" : "Verify extracted text"}
+                  </button>
+                  {isPreviewing && (
+                    <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-muted/60 p-2 font-mono text-[11px] leading-relaxed text-foreground">
+                      {doc.extractedText || "(No embedded text detected — scanned PDF)"}
+                    </pre>
+                  )}
+                </div>
+              )}
             </div>
-          </label>
-        ))}
+          );
+        })}
       </div>
 
       {!auditState ? (
         <Button type="button" className="mt-6" size="lg" disabled={!ready} onClick={() => void runAudit()}>
-          Run AI audit
+          Run AI UCP 600 &amp; HS Audit ({Object.keys(files).length} file{Object.keys(files).length === 1 ? "" : "s"})
         </Button>
       ) : (
         <div className="mt-6 rounded-lg bg-ink-gradient p-6 text-ink-foreground">
@@ -233,5 +416,13 @@ export default function NewAuditPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function NewAuditPage() {
+  return (
+    <Suspense fallback={<div className="font-mono text-sm text-muted-foreground">Loading document audit…</div>}>
+      <NewAuditContent />
+    </Suspense>
   );
 }

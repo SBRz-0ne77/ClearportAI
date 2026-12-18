@@ -39,17 +39,43 @@ function GoogleGIcon() {
   );
 }
 
-export function GoogleGmailAuthButton({ mode = "login" }: { mode?: "login" | "register" }) {
+export function GoogleGmailAuthButton({
+  mode = "login",
+  onAvailabilityChange,
+}: {
+  mode?: "login" | "register";
+  onAvailabilityChange?: (available: boolean) => void;
+}) {
   const router = useRouter();
   const setUser = useSessionStore((s) => s.setUser);
-  const [oauthConfigured, setOauthConfigured] = useState(false);
+  const [providerState, setProviderState] = useState<{
+    checked: boolean;
+    oauthConfigured: boolean;
+    devFallbackEnabled: boolean;
+  }>({ checked: false, oauthConfigured: false, devFallbackEnabled: false });
   const [showGmailForm, setShowGmailForm] = useState(false);
 
   useEffect(() => {
-    apiRequest<{ googleOAuthConfigured: boolean }>("/auth/providers")
-      .then((res) => setOauthConfigured(res.googleOAuthConfigured))
-      .catch(() => setOauthConfigured(false));
-  }, []);
+    let active = true;
+    apiRequest<{ googleOAuthConfigured: boolean; googleDevFallbackEnabled?: boolean }>(
+      "/auth/providers",
+    )
+      .then((res) => {
+        if (!active) return;
+        const oauth = Boolean(res.googleOAuthConfigured);
+        const devFallback = Boolean(res.googleDevFallbackEnabled);
+        setProviderState({ checked: true, oauthConfigured: oauth, devFallbackEnabled: devFallback });
+        onAvailabilityChange?.(oauth || devFallback);
+      })
+      .catch(() => {
+        if (!active) return;
+        setProviderState({ checked: true, oauthConfigured: false, devFallbackEnabled: false });
+        onAvailabilityChange?.(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [onAvailabilityChange]);
 
   const {
     register,
@@ -57,11 +83,16 @@ export function GoogleGmailAuthButton({ mode = "login" }: { mode?: "login" | "re
     formState: { errors, isSubmitting },
   } = useForm<GoogleGmailLoginInput>({
     resolver: zodResolver(googleGmailLoginSchema),
-    defaultValues: { email: "rahim.clearport@gmail.com" },
+    defaultValues: { email: "" },
   });
 
+  // Hide cleanly when Google OAuth is not configured and dev fallback is disabled (production)
+  if (!providerState.checked || (!providerState.oauthConfigured && !providerState.devFallbackEnabled)) {
+    return null;
+  }
+
   const handlePrimaryClick = () => {
-    if (oauthConfigured) {
+    if (providerState.oauthConfigured) {
       window.location.href = `${API_BASE_URL}/auth/google`;
       return;
     }
@@ -94,23 +125,25 @@ export function GoogleGmailAuthButton({ mode = "login" }: { mode?: "login" | "re
         <span>{mode === "register" ? "Sign up with Google (Gmail)" : "Continue with Google (Gmail)"}</span>
       </Button>
 
-      {showGmailForm && !oauthConfigured && (
+      {showGmailForm && !providerState.oauthConfigured && providerState.devFallbackEnabled && (
         <form
+          noValidate
           onSubmit={handleSubmit(onGmailSubmit)}
           className="space-y-3 rounded-lg border border-accent/40 bg-muted/40 p-3.5"
         >
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor="gmail-address" className="text-xs font-medium">
-              Choose your Gmail account
+              Enter your Gmail address
             </Label>
             <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] text-accent">
-              Dev OAuth Preview
+              Local Dev Mode
             </span>
           </div>
           <div>
             <Input
               id="gmail-address"
               type="email"
+              autoComplete="email"
               placeholder="yourname@gmail.com"
               className="h-9 bg-background text-sm"
               {...register("email")}
@@ -120,11 +153,6 @@ export function GoogleGmailAuthButton({ mode = "login" }: { mode?: "login" | "re
           <Button type="submit" size="sm" className="w-full" disabled={isSubmitting}>
             {isSubmitting ? "Connecting Gmail…" : "Continue with this Gmail"}
           </Button>
-          <p className="text-[11px] leading-snug text-muted-foreground">
-            Set <code className="font-mono">GOOGLE_CLIENT_ID</code> &amp;{" "}
-            <code className="font-mono">GOOGLE_CLIENT_SECRET</code> in <code className="font-mono">apps/api/.env</code>{" "}
-            to switch to live Google OAuth 2.0 redirect.
-          </p>
         </form>
       )}
     </div>

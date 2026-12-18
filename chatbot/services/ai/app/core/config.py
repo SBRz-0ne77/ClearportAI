@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     cost_per_1m_output_tokens_usd: float = 0.60
 
     # Embeddings & Retrieval
-    embedding_backend: Literal["sentence_transformers", "mock"] = "sentence_transformers"
+    embedding_backend: Literal["sentence_transformers", "mock", "hash"] = "sentence_transformers"
     embedding_model_name: str = "BAAI/bge-small-en-v1.5"
     embedding_dimension: int = 384
     chunk_max_tokens: int = 400

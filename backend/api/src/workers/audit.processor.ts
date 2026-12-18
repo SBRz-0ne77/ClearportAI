@@ -1,5 +1,6 @@
 import { internalAiAdapter } from "../integrations/ai-service.adapter.js";
 import { s3Adapter } from "../integrations/s3.adapter.js";
+import { deduplicateDiscrepancies } from "../lib/document-parser.js";
 import { logger } from "../lib/logger.js";
 import { withOrgContext } from "../lib/prisma.js";
 
@@ -7,14 +8,28 @@ export interface AuditJobPayload {
   auditId: string;
   organizationId: string;
   shipmentId: string;
+  documentContext?: string;
 }
 
-/**
- * Shared document audit processor used by:
- * 1. BullMQ Redis worker (`src/workers/audit.worker.ts`)
- * 2. AWS SQS / Lambda handler (serverless beta)
- * 3. In-process async runner when running on a single EC2 instance without Redis
- */
+function summarizeShipmentDocs(
+  openDiscrepancies: Array<{ severity: string }>,
+  humanApproved: boolean,
+): { docsSummary: string; risk: "high" | "medium" | "low" } {
+  const count = openDiscrepancies.length;
+  const highCount = openDiscrepancies.filter((d) => d.severity === "high").length;
+  if (count === 0) {
+    return {
+      docsSummary: humanApproved ? "Approved · Clean" : "Clean packet",
+      risk: "low",
+    };
+  }
+  const issueLabel = `${count} ${count === 1 ? "issue" : "issues"}`;
+  return {
+    docsSummary: humanApproved ? `Approved · ${issueLabel}` : issueLabel,
+    risk: highCount > 0 ? "high" : "medium",
+  };
+}
+
 export async function processAuditJob(
   payload: AuditJobPayload,
   opts?: { requestId?: string; attempts?: number },
@@ -54,7 +69,7 @@ export async function processAuditJob(
     }
 
     const jobPayload = (context.bgJob?.payload ?? {}) as { documentContext?: string };
-    const documentContext = jobPayload.documentContext ?? "";
+    const documentContext = payload.documentContext ?? jobPayload.documentContext ?? "";
 
     // 1. Ingest uploaded S3 documents into the Python AI service (if configured)
     for (const doc of context.documents) {
@@ -83,7 +98,7 @@ export async function processAuditJob(
       }
     }
 
-    // 2. Run LangGraph / Groq / Local LLM packet audit
+    // 2. Run LangGraph / Groq / Deterministic real-document packet audit
     const aiResult = await internalAiAdapter.auditPacket({
       organizationId,
       userId: "system-worker",
@@ -95,14 +110,19 @@ export async function processAuditJob(
       documentContext,
     });
 
-    // 3. Persist discrepancies, HS classifications, and completion status
+    // 3. Persist deduplicated discrepancies, all HS classifications, extracted fields, & sync shipment docsSummary
     await withOrgContext(organizationId, async (tx) => {
       const durationSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
 
       if (aiResult) {
-        if (aiResult.discrepancies.length > 0) {
+        const deduped = deduplicateDiscrepancies(aiResult.discrepancies);
+        const lcField45A = aiResult.lc_field_45a?.trim() || context.audit!.lcField45A;
+        const invoiceDescription =
+          aiResult.invoice_description?.trim() || context.audit!.invoiceDescription;
+
+        if (deduped.length > 0) {
           await tx.auditDiscrepancy.createMany({
-            data: aiResult.discrepancies.map((d) => ({
+            data: deduped.map((d) => ({
               auditId,
               severity:
                 d.severity === "high" || d.severity === "medium" || d.severity === "low"
@@ -111,29 +131,46 @@ export async function processAuditJob(
               document: d.document ?? "Commercial Invoice",
               rule: d.rule ?? "UCP 600 Art. 14",
               field: d.field ?? "Field 45A",
-              found: d.found ?? context.audit!.invoiceDescription,
-              expected: d.expected ?? context.audit!.lcField45A,
+              found: d.found ?? invoiceDescription,
+              expected: d.expected ?? lcField45A,
               fix: d.fix ?? "Align invoice wording with L/C Field 45A.",
               resolved: false,
             })),
           });
         }
 
-        const hs = aiResult.hs_classification;
-        if (hs && typeof hs === "object") {
-          await tx.hsClassification.create({
-            data: {
+        const hsList =
+          aiResult.hs_classifications && aiResult.hs_classifications.length > 0
+            ? aiResult.hs_classifications
+            : aiResult.hs_classification && typeof aiResult.hs_classification === "object"
+              ? [
+                  {
+                    item: String(aiResult.hs_classification.item ?? context.shipment!.product),
+                    declared: String(aiResult.hs_classification.declared ?? "Not declared"),
+                    suggested: String(aiResult.hs_classification.suggested ?? "6105.10.00"),
+                    status:
+                      aiResult.hs_classification.status === "OK"
+                        ? ("OK" as const)
+                        : ("Reclassify" as const),
+                    ruling: String(aiResult.hs_classification.ruling ?? "NBR Tariff Ruling"),
+                  },
+                ]
+              : [];
+
+        if (hsList.length > 0) {
+          await tx.hsClassification.createMany({
+            data: hsList.map((hs) => ({
               auditId,
-              item: context.shipment!.product,
-              declared: String(hs.declared ?? "6109.10.00"),
-              suggested: String(hs.suggested ?? "6105.10.00"),
-              status: String(hs.status ?? "Reclassify"),
-              ruling: String(hs.ruling ?? "NBR Tariff Ruling"),
-            },
+              item: hs.item || context.shipment!.product,
+              declared: hs.declared,
+              suggested: hs.suggested,
+              status: hs.status,
+              ruling: hs.ruling,
+            })),
           });
         }
 
-        const estimatedFeesAvoidedUsd = aiResult.discrepancies.reduce((sum, d) => {
+        const estimatedFeesAvoidedUsd = deduped.reduce((sum, d) => {
           if (d.severity === "high") return sum + 125;
           if (d.severity === "medium") return sum + 75;
           return sum + 35;
@@ -143,9 +180,24 @@ export async function processAuditJob(
           where: { id: auditId },
           data: {
             status: "completed",
-            correctedInvoiceDesc: aiResult.corrected_invoice_description,
+            lcField45A,
+            invoiceDescription,
+            correctedInvoiceDesc: aiResult.corrected_invoice_description || lcField45A,
             auditDurationSeconds: durationSeconds,
             estimatedFeesAvoidedUsd,
+          },
+        });
+
+        // Sync shipment docsSummary & risk so Dashboard and Shipments pages reflect audit state (BUG-009)
+        const sync = summarizeShipmentDocs(
+          deduped.map((d) => ({ severity: d.severity ?? "medium" })),
+          false,
+        );
+        await tx.shipment.update({
+          where: { id: shipmentId },
+          data: {
+            docsSummary: sync.docsSummary,
+            risk: sync.risk,
           },
         });
       } else {

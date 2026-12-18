@@ -141,12 +141,20 @@ class RetrievalCoordinator:
             "top_k": k,
             "document_ids": document_ids,
         }
-        async with httpx.AsyncClient(timeout=self._settings.backend_timeout_seconds) as client:
-            resp = await client.post(
-                self._settings.backend_retrieval_url,
-                json=payload,
-                headers=headers,
+        try:
+            async with httpx.AsyncClient(timeout=self._settings.backend_timeout_seconds) as client:
+                resp = await client.post(
+                    self._settings.backend_retrieval_url,
+                    json=payload,
+                    headers=headers,
+                )
+                resp.raise_for_status()
+                items = resp.json().get("results", [])
+            return [RetrievedChunk.model_validate(item) for item in items]
+        except Exception:
+            return self._local_store.search(
+                caller=caller,
+                query_embedding=query_embedding,
+                top_k=k,
+                document_ids=document_ids,
             )
-            resp.raise_for_status()
-            items = resp.json().get("results", [])
-        return [RetrievedChunk.model_validate(item) for item in items]

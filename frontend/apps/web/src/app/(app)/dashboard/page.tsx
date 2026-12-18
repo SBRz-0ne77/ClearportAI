@@ -4,18 +4,35 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { DashboardSummaryDto } from "@clearport/contracts";
-import { apiRequest } from "@/lib/api-client";
+import { ApiClientError, apiRequest } from "@/lib/api-client";
 import { useSessionStore } from "@/stores/use-session-store";
+import { WorkspaceAuthGate } from "@/components/auth/WorkspaceAuthGate";
 import { PageHeader, RiskBadge } from "@/components/shared/RiskBadge";
 import { Button } from "@/components/ui/button";
 
+function getTimeGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good morning";
+  if (hour < 18) return "Good afternoon";
+  return "Good evening";
+}
+
 export default function DashboardPage() {
-  const userId = useSessionStore((s) => s.user?.id);
+  const { user, loaded: initialized } = useSessionStore();
   const [data, setData] = useState<DashboardSummaryDto | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needsAuth, setNeedsAuth] = useState(false);
 
   useEffect(() => {
+    if (!initialized) return;
+    if (!user) {
+      setNeedsAuth(true);
+      setData(null);
+      return;
+    }
+
     let active = true;
+    setNeedsAuth(false);
     apiRequest<DashboardSummaryDto>("/dashboard/summary")
       .then((res) => {
         if (active) {
@@ -24,12 +41,30 @@ export default function DashboardPage() {
         }
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof Error ? err.message : "Failed to load dashboard.");
+        if (!active) return;
+        if (err instanceof ApiClientError && err.status === 401) {
+          setNeedsAuth(true);
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Failed to load dashboard.");
       });
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, [user, initialized]);
+
+  if (!initialized) {
+    return <div className="font-mono text-sm text-muted-foreground">Loading maritime control room…</div>;
+  }
+
+  if (needsAuth) {
+    return (
+      <WorkspaceAuthGate
+        title="Operations Control Room"
+        description="Sign in to view your organization's live shipments, UCP 600 audit metrics, and port turnaround telemetry — or launch the 1-click demo workspace."
+      />
+    );
+  }
 
   if (error) {
     return (
@@ -43,9 +78,14 @@ export default function DashboardPage() {
     return <div className="font-mono text-sm text-muted-foreground">Loading maritime control room…</div>;
   }
 
+  const greetingName = data.userGreetingName && data.userGreetingName !== "there" ? data.userGreetingName : null;
+
   return (
     <div>
-      <PageHeader kicker="Overview" title={`Good afternoon, ${data.userGreetingName}`}>
+      <PageHeader
+        kicker={data.organizationName}
+        title={greetingName ? `${getTimeGreeting()}, ${greetingName}` : "Operations Control Room"}
+      >
         <Button asChild>
           <Link href="/audit/new">Start new audit</Link>
         </Button>
@@ -68,29 +108,35 @@ export default function DashboardPage() {
             <thead className="text-left text-muted-foreground">
               <tr>
                 {["Shipment", "Buyer", "Port", "ETA", "Documents", "Risk"].map((h) => (
-                  <th key={h} className="px-4 py-2 font-medium">
+                  <th key={h} className="whitespace-nowrap px-4 py-2 font-medium">
                     {h}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {data.shipments.map((s) => (
-                <tr key={s.id} className="border-t hover:bg-muted/50">
-                  <td className="px-4 py-3 font-mono">
-                    <Link href={`/audit/${s.id}`} className="underline-offset-4 hover:underline">
-                      {s.id}
-                    </Link>
-                  </td>
-                  <td className="px-4 py-3">{s.buyer}</td>
-                  <td className="px-4 py-3">{s.port}</td>
-                  <td className="px-4 py-3">{s.eta}</td>
-                  <td className="px-4 py-3">{s.docsSummary}</td>
-                  <td className="px-4 py-3">
-                    <RiskBadge risk={s.risk} />
-                  </td>
-                </tr>
-              ))}
+              {data.shipments.map((s) => {
+                const isPendingAudit = s.docsSummary.toLowerCase().includes("pending");
+                const targetHref = isPendingAudit
+                  ? `/audit/new?shipment=${encodeURIComponent(s.id)}`
+                  : `/audit/${encodeURIComponent(s.id)}`;
+                return (
+                  <tr key={s.id} className="border-t hover:bg-muted/50">
+                    <td className="whitespace-nowrap px-4 py-3 font-mono">
+                      <Link href={targetHref} className="underline-offset-4 hover:underline">
+                        {s.id}
+                      </Link>
+                    </td>
+                    <td className="px-4 py-3">{s.buyer}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{s.port}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{s.eta}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{s.docsSummary}</td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <RiskBadge risk={s.risk} />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -99,12 +145,24 @@ export default function DashboardPage() {
           <p className="font-display font-semibold">Chattogram turnaround</p>
           <p className="text-xs text-muted-foreground">Avg days from berth to gate-out</p>
           <div className="mt-4 h-48">
-            <ResponsiveContainer>
-              <AreaChart data={data.turnaround}>
-                <XAxis dataKey="week" fontSize={11} stroke="var(--muted-foreground)" />
-                <YAxis fontSize={11} stroke="var(--muted-foreground)" width={24} />
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={data.turnaround} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                <XAxis
+                  dataKey="week"
+                  interval={0}
+                  fontSize={11}
+                  stroke="#64748b"
+                />
+                <YAxis fontSize={11} stroke="#64748b" width={24} />
                 <Tooltip />
-                <Area dataKey="chattogram" stroke="var(--chart-1)" fill="var(--chart-1)" fillOpacity={0.2} />
+                <Area
+                  type="monotone"
+                  dataKey="chattogram"
+                  stroke="#d97706"
+                  fill="#d97706"
+                  fillOpacity={0.2}
+                  isAnimationActive={false}
+                />
               </AreaChart>
             </ResponsiveContainer>
           </div>
