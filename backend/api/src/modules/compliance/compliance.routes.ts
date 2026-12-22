@@ -48,7 +48,11 @@ complianceRouter.post(
       },
     });
 
-    sendSuccess(req, res, { audit: created.audit }, 201);
+    const finalAudit = process.env.VERCEL
+      ? ((await tradeRepo.getAudit(orgId, created.audit.id)) ?? created.audit)
+      : created.audit;
+
+    sendSuccess(req, res, { audit: finalAudit }, 201);
   },
 );
 
