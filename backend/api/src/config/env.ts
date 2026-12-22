@@ -31,6 +31,7 @@ const envSchema = z.object({
   AI_SERVICE_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()),
   LOCAL_LLM_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
   LOCAL_LLM_MODEL: z.string().default("qwen3.5:4b"),
+  LOCAL_LLM_FALLBACK_MODELS: z.preprocess(emptyToUndefined, z.string().optional()),
   LOCAL_LLM_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   S3_BUCKET: z.string().default("clearport-trade-documents"),
   S3_REGION: z.string().default("ap-southeast-1"),
