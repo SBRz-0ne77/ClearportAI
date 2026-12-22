@@ -99,14 +99,20 @@ class ClearPortJobQueue {
       return;
     }
 
+    const runInline = Boolean(process.env.VERCEL) || env.NODE_ENV === "test";
+
     if (isDatabaseEnabled()) {
+      if (runInline) {
+        await processAuditJob(payload);
+        return;
+      }
       void processAuditJob(payload).catch((err) => {
         logger.error({ err, auditId: payload.auditId }, "In-process audit job failed");
       });
       return;
     }
 
-    if (env.NODE_ENV === "test") {
+    if (runInline) {
       await runInMemoryAuditJob(payload);
       return;
     }
