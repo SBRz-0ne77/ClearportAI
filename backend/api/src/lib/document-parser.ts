@@ -1,13 +1,80 @@
 import { createRequire } from "node:module";
 import zlib from "node:zlib";
 
-const require = createRequire(import.meta.url);
-const { PDFParse } = require("pdf-parse") as {
-  PDFParse: new (opts: { data: Uint8Array }) => {
-    getText(): Promise<{ text: string; total?: number; pages?: unknown[] }>;
-    destroy(): Promise<void>;
-  };
+type PdfParseConstructor = new (opts: { data: Uint8Array }) => {
+  getText(): Promise<{ text: string; total?: number; pages?: unknown[] }>;
+  destroy(): Promise<void>;
 };
+
+let cachedPdfParse: PdfParseConstructor | null = null;
+
+function ensurePdfDomPolyfills(): void {
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.DOMMatrix === "undefined") {
+    g.DOMMatrix = class DOMMatrix {
+      a = 1;
+      b = 0;
+      c = 0;
+      d = 1;
+      e = 0;
+      f = 0;
+      constructor(init?: number[] | string) {
+        if (Array.isArray(init) && init.length >= 6) {
+          [this.a, this.b, this.c, this.d, this.e, this.f] = init as [
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+          ];
+        }
+      }
+      multiplySelf() {
+        return this;
+      }
+      preMultiplySelf() {
+        return this;
+      }
+      translateSelf() {
+        return this;
+      }
+      scaleSelf() {
+        return this;
+      }
+      invertSelf() {
+        return this;
+      }
+    };
+  }
+  if (typeof g.ImageData === "undefined") {
+    g.ImageData = class ImageData {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        this.data = new Uint8ClampedArray(Math.max(0, width * height * 4));
+      }
+    };
+  }
+  if (typeof g.Path2D === "undefined") {
+    g.Path2D = class Path2D {
+      addPath() {}
+    };
+  }
+}
+
+function getPdfParseClass(): PdfParseConstructor {
+  if (!cachedPdfParse) {
+    ensurePdfDomPolyfills();
+    const require = createRequire(import.meta.url);
+    const mod = require("pdf-parse") as { PDFParse: PdfParseConstructor };
+    cachedPdfParse = mod.PDFParse;
+  }
+  return cachedPdfParse;
+}
 
 export interface ExtractedUploadedDoc {
   fileName: string;
@@ -301,7 +368,8 @@ export async function extractUploadedDocument(file: {
     lowerName.endsWith(".docx");
 
   if (isPdf) {
-    let parser: InstanceType<typeof PDFParse> | null = null;
+    const PDFParse = getPdfParseClass();
+    let parser: InstanceType<PdfParseConstructor> | null = null;
     try {
       parser = new PDFParse({ data: new Uint8Array(file.buffer) });
       const parsed = await parser.getText();
