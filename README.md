@@ -1,3 +1,13 @@
+---
+title: ClearPort AI API
+emoji: 🚢
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # ClearPort AI
 
 **Catch the paperwork error before the cargo ships.**

@@ -145,6 +145,23 @@ const AGENT_SLUG_MAP: Record<AiChatRequest["agentId"], string> = {
   "cost-optimizer": "cost-optimizer",
 };
 
+const GROQ_DEFAULT_FALLBACK_MODELS = [
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+];
+
+function resolveLlmModelCandidates(isOllama: boolean): string[] {
+  const configured = env.LOCAL_LLM_FALLBACK_MODELS
+    ? env.LOCAL_LLM_FALLBACK_MODELS.split(",")
+        .map((m) => m.trim())
+        .filter(Boolean)
+    : !isOllama && env.LOCAL_LLM_URL?.includes("groq.com")
+      ? GROQ_DEFAULT_FALLBACK_MODELS
+      : [];
+
+  return Array.from(new Set([env.LOCAL_LLM_MODEL, ...configured]));
+}
+
 /**
  * Guardrail helper: wraps user/retrieved text safely and strips obvious prompt-injection overrides.
  */
@@ -267,36 +284,33 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
             ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
             : {}),
         };
-        const llmBody = JSON.stringify(
-          isOllama
-            ? {
-                model: env.LOCAL_LLM_MODEL,
-                stream: true,
-                think: false,
-                options: { num_ctx: 4096, temperature: 0.2 },
-                messages: chatMessages,
-              }
-            : {
-                model: env.LOCAL_LLM_MODEL,
-                stream: true,
-                temperature: 0.3,
-                max_completion_tokens: 2560,
-                top_p: 0.9,
-                messages: chatMessages,
-              },
-        );
-
+        const modelCandidates = resolveLlmModelCandidates(isOllama);
         let lastStatus = 500;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          let emittedAny = false;
-          let retrySec = 0;
 
+        for (let idx = 0; idx < modelCandidates.length; idx++) {
+          const activeModel = modelCandidates[idx]!;
+          const llmBody = JSON.stringify(
+            isOllama
+              ? {
+                  model: activeModel,
+                  stream: true,
+                  think: false,
+                  options: { num_ctx: 4096, temperature: 0.2 },
+                  messages: chatMessages,
+                }
+              : {
+                  model: activeModel,
+                  stream: true,
+                  temperature: 0.3,
+                  max_completion_tokens: 2560,
+                  top_p: 0.9,
+                  messages: chatMessages,
+                },
+          );
+
+          let emittedAny = false;
           for await (const ev of streamHttpLines({ url: llmUrl, headers: llmHeaders, body: llmBody })) {
             lastStatus = ev.status;
-            if (ev.status === 429) {
-              retrySec = Math.min(4, Number(ev.retryAfter ?? "2") || 2);
-              break;
-            }
             if (ev.status < 200 || ev.status >= 300) {
               break;
             }
@@ -340,15 +354,20 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           if (emittedAny || (lastStatus >= 200 && lastStatus < 300)) {
             return;
           }
-          if (lastStatus === 429 && attempt === 0) {
-            await new Promise((r) => setTimeout(r, retrySec * 1000));
+
+          const nextModel = modelCandidates[idx + 1];
+          if (nextModel && (lastStatus === 429 || lastStatus >= 500 || lastStatus === 404)) {
+            logger.warn(
+              { failedModel: activeModel, status: lastStatus, nextModel, requestId: params.requestId },
+              "Primary LLM model unavailable/rate-limited — switching to fallback model",
+            );
             continue;
           }
           break;
         }
 
         if (lastStatus === 429) {
-          yield "The AI provider is temporarily rate-limited (429). Please wait a few seconds and send your message again.";
+          yield "The AI provider is temporarily rate-limited (429) across all fallback models. Please wait a few seconds and try again.";
           return;
         }
 
@@ -464,50 +483,69 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           docText,
         ].join("\n");
 
-        const llmRes = await postHttpJson({
-          url: isOllama
-            ? `${env.LOCAL_LLM_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`
-            : `${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`,
-          headers: {
-            "Content-Type": "application/json",
-            ...(env.LOCAL_LLM_API_KEY && !isOllama
-              ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
-              : {}),
-          },
-          body: JSON.stringify(
-            isOllama
-              ? {
-                  model: env.LOCAL_LLM_MODEL,
-                  stream: false,
-                  think: false,
-                  format: "json",
-                  options: { num_ctx: 8192, temperature: 0.1 },
-                  messages: [
-                    {
-                      role: "system",
-                      content:
-                        "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON with no duplicates.",
-                    },
-                    { role: "user", content: prompt },
-                  ],
-                }
-              : {
-                  model: env.LOCAL_LLM_MODEL,
-                  stream: false,
-                  temperature: 0.1,
-                  max_completion_tokens: 3072,
-                  response_format: { type: "json_object" },
-                  messages: [
-                    {
-                      role: "system",
-                      content:
-                        "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON with no duplicates.",
-                    },
-                    { role: "user", content: prompt },
-                  ],
-                },
-          ),
-        });
+        const auditModels = resolveLlmModelCandidates(isOllama);
+        let llmRes: { status: number; text: string } = { status: 500, text: "" };
+
+        for (let idx = 0; idx < auditModels.length; idx++) {
+          const activeModel = auditModels[idx]!;
+          llmRes = await postHttpJson({
+            url: isOllama
+              ? `${env.LOCAL_LLM_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/api/chat`
+              : `${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`,
+            headers: {
+              "Content-Type": "application/json",
+              ...(env.LOCAL_LLM_API_KEY && !isOllama
+                ? { Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}` }
+                : {}),
+            },
+            body: JSON.stringify(
+              isOllama
+                ? {
+                    model: activeModel,
+                    stream: false,
+                    think: false,
+                    format: "json",
+                    options: { num_ctx: 8192, temperature: 0.1 },
+                    messages: [
+                      {
+                        role: "system",
+                        content:
+                          "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON with no duplicates.",
+                      },
+                      { role: "user", content: prompt },
+                    ],
+                  }
+                : {
+                    model: activeModel,
+                    stream: false,
+                    temperature: 0.1,
+                    max_completion_tokens: 3072,
+                    response_format: { type: "json_object" },
+                    messages: [
+                      {
+                        role: "system",
+                        content:
+                          "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON with no duplicates.",
+                      },
+                      { role: "user", content: prompt },
+                    ],
+                  },
+            ),
+          });
+
+          if (llmRes.status >= 200 && llmRes.status < 300) {
+            break;
+          }
+          const nextModel = auditModels[idx + 1];
+          if (nextModel && (llmRes.status === 429 || llmRes.status >= 500 || llmRes.status === 404)) {
+            logger.warn(
+              { failedModel: activeModel, status: llmRes.status, nextModel, requestId: input.requestId },
+              "Audit LLM model unavailable/rate-limited — switching to fallback model",
+            );
+            continue;
+          }
+          break;
+        }
 
         if (llmRes.status >= 200 && llmRes.status < 300) {
           const raw = JSON.parse(llmRes.text) as {
