@@ -1,9 +1,12 @@
 import { createRequire } from "node:module";
 import zlib from "node:zlib";
 
-type PdfParseConstructor = new (opts: { data: Uint8Array }) => {
-  getText(): Promise<{ text: string; total?: number; pages?: unknown[] }>;
-  destroy(): Promise<void>;
+type PdfParseConstructor = {
+  new (opts: { data: Uint8Array }): {
+    getText(): Promise<{ text: string; total?: number; pages?: unknown[] }>;
+    destroy(): Promise<void>;
+  };
+  setWorker?: (workerSrc: string) => void;
 };
 
 let cachedPdfParse: PdfParseConstructor | null = null;
@@ -71,6 +74,14 @@ function getPdfParseClass(): PdfParseConstructor {
     ensurePdfDomPolyfills();
     const require = createRequire(import.meta.url);
     const mod = require("pdf-parse") as { PDFParse: PdfParseConstructor };
+    try {
+      const workerMod = require("pdf-parse/worker") as { getData?: () => string };
+      if (typeof mod.PDFParse.setWorker === "function" && typeof workerMod.getData === "function") {
+        mod.PDFParse.setWorker(workerMod.getData());
+      }
+    } catch {
+      // Ignore if inline worker helper is unavailable
+    }
     cachedPdfParse = mod.PDFParse;
   }
   return cachedPdfParse;
