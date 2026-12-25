@@ -63,6 +63,34 @@ export const authRateLimiter = rateLimit({
   },
 });
 
+export const demoLoginRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: env.NODE_ENV === "test" ? 500 : 200,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: {
+      code: "RATE_LIMITED",
+      message: "Demo workspace rate limit reached — please wait a moment and try again.",
+    },
+  },
+});
+
+export const uploadRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: env.NODE_ENV === "test" ? 500 : 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: {
+      code: "RATE_LIMITED",
+      message: "Too many document uploads — please wait a moment before uploading again.",
+    },
+  },
+});
+
 export const aiRateLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: env.NODE_ENV === "test" ? 500 : 25,

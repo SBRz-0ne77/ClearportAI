@@ -13,6 +13,7 @@ import {
 } from "@clearport/contracts";
 import { apiRequest } from "@/lib/api-client";
 import { PageHeader } from "@/components/shared/RiskBadge";
+import { useLocaleStore } from "@/stores/use-locale-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,7 +30,9 @@ function formatTimelineDate(day: number, dateLabel?: string): string {
 }
 
 export default function ForecastPage() {
+  const locale = useLocaleStore((s) => s.locale);
   const [result, setResult] = useState<PortForecastResultDto | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
 
   const {
     register,
@@ -58,9 +61,10 @@ export default function ForecastPage() {
         method: "POST",
         body: JSON.stringify(values),
       });
+      setFetchError(null);
       setResult(data);
-    } catch {
-      // handled via inline validation state
+    } catch (err) {
+      setFetchError(err instanceof Error ? err.message : "Could not load port forecast.");
     }
   };
 
@@ -85,7 +89,19 @@ export default function ForecastPage() {
 
   return (
     <div>
-      <PageHeader kicker="Forecast" title="Port delay & demurrage risk" />
+      <PageHeader
+        kicker={locale === "bn" ? "বন্দর পূর্বাভাস" : "Forecast"}
+        title={locale === "bn" ? "বন্দর বিলম্ব ও ডেমারেজ ঝুঁকি" : "Port delay & demurrage risk"}
+      />
+
+      {fetchError && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+        >
+          {fetchError}
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <form

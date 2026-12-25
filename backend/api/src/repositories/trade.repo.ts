@@ -388,13 +388,22 @@ export const tradeRepo = {
         : `SHP-${crypto.randomInt(3000, 9999)}`;
       const existingByRef = await this.getShipment(orgId, candidateRef);
       const finalRef = existingByRef ? `${candidateRef}-${crypto.randomInt(10, 99)}` : candidateRef;
+      const cleanDocLabel = (packetFiles[0]?.fileName ?? "Trade Document Packet")
+        .replace(/\.[a-z0-9]{2,5}$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
+      const relDate = (offsetDays: number) =>
+        new Date(Date.now() + offsetDays * 86_400_000).toLocaleDateString("en-US", {
+          month: "short",
+          day: "2-digit",
+        });
       const createdShipment = await this.createShipment(orgId, {
         shipmentReference: finalRef,
-        buyer: parsed.buyer ?? "Uploaded Packet Buyer",
-        product: (parsed.product ?? packetFiles[0]?.fileName ?? "Trade Document Packet").slice(0, 180),
+        buyer: parsed.buyer ?? "Pending buyer extraction",
+        product: (parsed.product ?? (cleanDocLabel || "Trade Document Packet")).slice(0, 180),
         port: parsed.port ?? "Chattogram",
-        eta: parsed.blOnBoardDate ?? "Nov 26",
-        lcExpiry: parsed.lcLatestShipmentDate ?? "Nov 30",
+        eta: parsed.blOnBoardDate ?? relDate(3),
+        lcExpiry: parsed.lcLatestShipmentDate ?? relDate(8),
         valueUsd: parsed.valueUsd ?? 75000,
         freeStorageDays: 4,
       });

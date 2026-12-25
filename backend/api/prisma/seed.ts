@@ -31,7 +31,14 @@ async function seedReferenceData() {
       hsCode: "62034200",
       description: "Men's or boys' trousers, bib and brace overalls, breeches and shorts, of cotton (woven)",
       technicalNotes: "Standard woven denim and chino trousers.",
-      scheduleVersion: "NBR-2025-26",
+      scheduleVersion: "NBR-2026-27",
+    },
+    {
+      countryCode: "BD",
+      hsCode: "62046200",
+      description: "Women's or girls' trousers, bib and brace overalls, breeches and shorts, of cotton (woven)",
+      technicalNotes: "Women's woven cotton denim jeans classify under 6204.62.00 (6204.42.00 is women's dresses).",
+      scheduleVersion: "NBR-2026-27",
     },
     {
       countryCode: "BD",
@@ -119,21 +126,26 @@ async function seedDemoTenant() {
     where: { organizationId: org.id, shipmentReference: "SHP-2411" },
   });
   if (!existingShipment) {
+    const relDate = (days: number) =>
+      new Date(Date.now() + days * 86_400_000).toLocaleDateString("en-US", {
+        month: "short",
+        day: "2-digit",
+      });
     await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.current_org_id', ${org.id}, true)`;
       await tx.shipment.create({
         data: {
           organizationId: org.id,
           shipmentReference: "SHP-2411",
-          buyer: "NordicWear GmbH",
+          buyer: "Nordvik Retail AB",
           product: "Men's Cotton Polo Shirts",
           port: "Chattogram",
-          eta: "Nov 24",
-          lcExpiry: "Nov 29",
+          eta: relDate(3),
+          lcExpiry: relDate(8),
           docsSummary: "3 issues",
           risk: "high",
           demurrageProbability: 78,
-          valueUsd: 84500,
+          valueUsd: 184500,
           freeStorageDays: 4,
         },
       });
