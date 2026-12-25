@@ -698,10 +698,13 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
       env.LOCAL_LLM_URL.includes(":11434") || env.LOCAL_LLM_URL.includes("ollama");
     if (isOllama) return "";
 
-    const visionModels = [
-      "meta-llama/llama-4-scout-17b-16e-instruct",
-      "meta-llama/llama-4-maverick-17b-128e-instruct",
-    ];
+    const visionModels = Array.from(
+      new Set([
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        env.LOCAL_LLM_MODEL,
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+      ]),
+    );
     const url = `${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
