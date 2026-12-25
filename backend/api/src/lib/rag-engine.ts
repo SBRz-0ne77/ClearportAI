@@ -193,14 +193,15 @@ export const ragEngine = {
    */
   async indexPacketDocuments(params: {
     organizationId: string;
-    shipmentDbId: string;
+    shipmentDbId?: string | null;
     shipmentReference: string;
     files: Array<{ documentType: string; fileName: string; extractedText?: string }>;
   }): Promise<{ indexedChunks: number }> {
     const validFiles = params.files.filter((f) => (f.extractedText ?? "").trim().length >= 10);
     if (validFiles.length === 0) return { indexedChunks: 0 };
 
-    if (!isDatabaseEnabled()) {
+    const shipmentDbId = params.shipmentDbId;
+    if (!isDatabaseEnabled() || !shipmentDbId) {
       const existing = inMemoryChunksByOrg.get(params.organizationId) ?? [];
       // Replace previous chunks for the same shipmentReference so re-audits stay fresh
       const retained = existing.filter((c) => c.shipmentReference !== params.shipmentReference);
@@ -237,7 +238,7 @@ export const ragEngine = {
           const docRow = await tx.tradeDocument.create({
             data: {
               organizationId: params.organizationId,
-              shipmentId: params.shipmentDbId,
+              shipmentId: shipmentDbId,
               documentType: mapDocTypeToPrismaEnum(f.documentType),
               fileName: safeName,
               mimeType: safeName.toLowerCase().endsWith(".pdf") ? "application/pdf" : "text/plain",
@@ -306,39 +307,40 @@ export const ragEngine = {
 
     // 1. Tenant-scoped uploaded DocumentChunks (strictly isolated by organizationId!)
     if (params.organizationId) {
-      if (!isDatabaseEnabled()) {
-        const orgChunks = inMemoryChunksByOrg.get(params.organizationId) ?? [];
-        for (const c of orgChunks) {
-          if (
-            params.documentIds &&
-            params.documentIds.length > 0 &&
-            !params.documentIds.includes(c.shipmentReference) &&
-            !params.documentIds.includes(c.fileName)
-          ) {
-            continue;
-          }
-          const sim = cosineSimilarity(queryVec, c.embedding);
-          const lex = lexicalOverlapScore(query, c.content);
-          const shipmentBoost =
-            params.shipmentReference && c.shipmentReference === params.shipmentReference ? 0.25 : 0;
-          const score = Number(Math.min(1, 0.45 * sim + 0.55 * lex + shipmentBoost).toFixed(4));
-          candidates.push({
-            chunk_id: c.id,
-            document_id: c.shipmentReference,
-            organization_id: params.organizationId,
-            document_type: c.documentType,
-            page_number: c.chunkIndex,
-            text: c.content,
-            score,
-            access_labels: ["standard"],
-            metadata: {
-              source: `${c.documentType} - ${c.fileName} (Chunk ${c.chunkIndex})`,
-              file_name: c.fileName,
-              shipment_reference: c.shipmentReference,
-            },
-          });
+      // Include in-memory tenant chunks (used in dev mode and for standalone chat-attached personal PDFs)
+      const orgChunks = inMemoryChunksByOrg.get(params.organizationId) ?? [];
+      for (const c of orgChunks) {
+        if (
+          params.documentIds &&
+          params.documentIds.length > 0 &&
+          !params.documentIds.includes(c.shipmentReference) &&
+          !params.documentIds.includes(c.fileName)
+        ) {
+          continue;
         }
-      } else {
+        const sim = cosineSimilarity(queryVec, c.embedding);
+        const lex = lexicalOverlapScore(query, c.content);
+        const shipmentBoost =
+          params.shipmentReference && c.shipmentReference === params.shipmentReference ? 0.25 : 0;
+        const score = Number(Math.min(1, 0.45 * sim + 0.55 * lex + shipmentBoost).toFixed(4));
+        candidates.push({
+          chunk_id: c.id,
+          document_id: c.shipmentReference,
+          organization_id: params.organizationId,
+          document_type: c.documentType,
+          page_number: c.chunkIndex,
+          text: c.content,
+          score,
+          access_labels: ["standard"],
+          metadata: {
+            source: `${c.documentType} - ${c.fileName} (Chunk ${c.chunkIndex})`,
+            file_name: c.fileName,
+            shipment_reference: c.shipmentReference,
+          },
+        });
+      }
+
+      if (isDatabaseEnabled()) {
         try {
           const rows = await withOrgContext(params.organizationId, async (tx) =>
             tx.documentChunk.findMany({

@@ -407,4 +407,25 @@ describe("ClearPort Express.js 5 API Gateway", () => {
     expect(computeShipmentDemurrageProbability("Chattogram", "low")).toBe(22);
     expect(computeShipmentDemurrageProbability("Dhaka Airport", "low")).toBe(14);
   });
+
+  it("audits user-attached personal PDFs sent directly via /api/v1/ai/chat", async () => {
+    const res = await request(app)
+      .post("/api/v1/ai/chat")
+      .send({
+        agentId: "lc-auditor",
+        messages: [{ role: "user", content: "Audit my personal attached PDF." }],
+        attachments: [
+          {
+            fileName: "Personal_LC_Invoice.pdf",
+            documentType: "SWIFT MT700 Letter of Credit",
+            pages: 1,
+            extractedText:
+              ":20: LC-PERSONAL-2026-991\n:45A: MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00\nCommercial Invoice: Mens cotton polo t-shirts HS 6109.10.00",
+          },
+        ],
+      });
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("Personal_LC_Invoice.pdf");
+    expect(res.text).toContain("6105.10.00");
+  });
 });
