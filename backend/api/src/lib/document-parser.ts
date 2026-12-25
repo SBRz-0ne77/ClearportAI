@@ -83,6 +83,7 @@ export interface ExtractedUploadedDoc {
   needsOcr: boolean;
   extractedText: string;
   detectedDocType: string;
+  parserUsed: "pdf-parse" | "pure-node-pdf" | "docx-xml" | "utf8";
   parsedFields: ParsedTradePacketFields;
 }
 
@@ -352,6 +353,242 @@ export function parseFieldsFromPacketFiles(
   };
 }
 
+/**
+ * Zero-dependency pure-Node PDF text extractor fallback.
+ * Decompresses /FlateDecode content streams via built-in zlib and parses PDF
+ * BT...ET text operators (Tj, TJ, ', "), literal strings, and UTF-16BE/ASCII hex strings.
+ * Prevents 400 crashes on Vercel Serverless when pdfjs-dist worker files are not traced.
+ */
+function decodePdfLiteralString(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const next = raw[++i];
+    if (next === undefined) break;
+    if (next === "n") out += "\n";
+    else if (next === "r") out += "\r";
+    else if (next === "t") out += "\t";
+    else if (next === "b") out += "\b";
+    else if (next === "f") out += "\f";
+    else if (next === "(" || next === ")" || next === "\\") out += next;
+    else if (next === "\r" || next === "\n") {
+      if (next === "\r" && raw[i + 1] === "\n") i++;
+    } else if (next >= "0" && next <= "7") {
+      let oct = next;
+      for (let k = 0; k < 2 && i + 1 < raw.length; k++) {
+        const d = raw[i + 1]!;
+        if (d >= "0" && d <= "7") {
+          oct += d;
+          i++;
+        } else {
+          break;
+        }
+      }
+      out += String.fromCharCode(parseInt(oct, 8));
+    } else {
+      out += next;
+    }
+  }
+  return out;
+}
+
+function decodePdfHexString(hex: string): string {
+  const cleaned = hex.replace(/\s+/g, "");
+  if (cleaned.length < 2) return "";
+  const padded = cleaned.length % 2 === 1 ? `${cleaned}0` : cleaned;
+  const bytes = Buffer.from(padded, "hex");
+  // UTF-16BE BOM
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    let out = "";
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      out += String.fromCharCode((bytes[i]! << 8) | bytes[i + 1]!);
+    }
+    return out;
+  }
+  return bytes.toString("latin1");
+}
+
+function extractTextOperatorsFromStream(content: string): string {
+  const lines: string[] = [];
+  const btRegex = /BT([\s\S]*?)ET/g;
+  for (const block of content.matchAll(btRegex)) {
+    const body = block[1] ?? "";
+    const parts: string[] = [];
+    // Parse TJ arrays: [(abc) -20 (def)] TJ
+    const opRegex = /\[([\s\S]*?)\]\s*TJ|\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]+)>\s*(?:Tj|'|")/g;
+    for (const m of body.matchAll(opRegex)) {
+      if (m[1] !== undefined) {
+        const arrBody = m[1];
+        const innerRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]+)>|(-?\d+(?:\.\d+)?)/g;
+        let seg = "";
+        for (const im of arrBody.matchAll(innerRegex)) {
+          if (im[1] !== undefined) seg += decodePdfLiteralString(im[1]);
+          else if (im[2] !== undefined) seg += decodePdfHexString(im[2]);
+          else if (im[3] !== undefined && Number(im[3]) <= -180) seg += " ";
+        }
+        if (seg.trim()) parts.push(seg);
+      } else if (m[2] !== undefined) {
+        const dec = decodePdfLiteralString(m[2]);
+        if (dec.trim()) parts.push(dec);
+      } else if (m[3] !== undefined) {
+        const dec = decodePdfHexString(m[3]);
+        if (dec.trim()) parts.push(dec);
+      }
+    }
+    if (parts.length > 0) {
+      lines.push(parts.join(" ").replace(/[ \t]+/g, " ").trim());
+    }
+  }
+  return lines.join("\n");
+}
+
+function decodeAscii85(input: Buffer): Buffer {
+  const bytes: number[] = [];
+  let tuple: number[] = [];
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    // Ignore ASCII whitespace
+    if (ch <= 32) continue;
+    // End-of-data marker ~>
+    if (ch === 126 && input[i + 1] === 62) break;
+    // 'z' shortcut represents 4 zero bytes
+    if (ch === 122 && tuple.length === 0) {
+      bytes.push(0, 0, 0, 0);
+      continue;
+    }
+    if (ch < 33 || ch > 117) continue;
+    tuple.push(ch - 33);
+    if (tuple.length === 5) {
+      let val = 0;
+      for (const d of tuple) val = val * 85 + d;
+      bytes.push((val >>> 24) & 0xff, (val >>> 16) & 0xff, (val >>> 8) & 0xff, val & 0xff);
+      tuple = [];
+    }
+  }
+  if (tuple.length > 1) {
+    const padCount = 5 - tuple.length;
+    for (let i = 0; i < padCount; i++) tuple.push(84);
+    let val = 0;
+    for (const d of tuple) val = val * 85 + d;
+    const outCount = 4 - padCount;
+    if (outCount >= 1) bytes.push((val >>> 24) & 0xff);
+    if (outCount >= 2) bytes.push((val >>> 16) & 0xff);
+    if (outCount >= 3) bytes.push((val >>> 8) & 0xff);
+  }
+  return Buffer.from(bytes);
+}
+
+function decodeAsciiHex(input: Buffer): Buffer {
+  const hex = input.toString("ascii").replace(/[^0-9A-Fa-f]/g, "");
+  const padded = hex.length % 2 === 1 ? `${hex}0` : hex;
+  return Buffer.from(padded, "hex");
+}
+
+function isReadablePdfLine(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 2) return false;
+  // Reject lines with high ratio of non-printable/control or high-byte binary noise
+  let printable = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if ((code >= 32 && code <= 126) || (code >= 0x0980 && code <= 0x09ff)) {
+      printable++;
+    }
+  }
+  return printable / trimmed.length >= 0.85;
+}
+
+export function extractPdfTextPureNode(buffer: Buffer): { text: string; pages: number } {
+  const latin = buffer.toString("latin1");
+  const pageMatches = latin.match(/\/Type\s*\/Page\b(?!s)/g);
+  const pages = Math.max(1, pageMatches?.length ?? 1);
+  const chunks: string[] = [];
+
+  let cursor = 0;
+  const streamToken = Buffer.from("stream");
+  const endStreamToken = Buffer.from("endstream");
+
+  while (cursor < buffer.length) {
+    const sIdx = buffer.indexOf(streamToken, cursor);
+    if (sIdx === -1) break;
+    // Ensure 'stream' is not part of 'endstream'
+    if (sIdx >= 3 && buffer.subarray(sIdx - 3, sIdx).toString("ascii") === "end") {
+      cursor = sIdx + streamToken.length;
+      continue;
+    }
+    let dataStart = sIdx + streamToken.length;
+    if (buffer[dataStart] === 0x0d && buffer[dataStart + 1] === 0x0a) dataStart += 2;
+    else if (buffer[dataStart] === 0x0a || buffer[dataStart] === 0x0d) dataStart += 1;
+
+    const eIdx = buffer.indexOf(endStreamToken, dataStart);
+    if (eIdx === -1) break;
+
+    const rawSlice = buffer.subarray(dataStart, eIdx);
+    const dictWindow = latin.slice(Math.max(0, sIdx - 400), sIdx);
+
+    // Skip image/XObject binary streams (JPEG/JBIG2/CCITT scans)
+    const isBinaryImage =
+      /\/Subtype\s*\/Image\b|\/DCTDecode\b|\/JPXDecode\b|\/CCITTFaxDecode\b|\/JBIG2Decode\b/.test(
+        dictWindow,
+      );
+
+    if (!isBinaryImage) {
+      const hasAscii85 = /\/ASCII85Decode\b/.test(dictWindow);
+      const hasAsciiHex = /\/ASCIIHexDecode\b/.test(dictWindow);
+      const hasFlate = /\/FlateDecode\b/.test(dictWindow);
+
+      let working: Buffer | null = rawSlice;
+      if (hasAscii85 && working) {
+        try {
+          working = decodeAscii85(working);
+        } catch {
+          working = null;
+        }
+      }
+      if (hasAsciiHex && working) {
+        try {
+          working = decodeAsciiHex(working);
+        } catch {
+          working = null;
+        }
+      }
+      if (hasFlate && working) {
+        try {
+          working = zlib.inflateSync(working);
+        } catch {
+          try {
+            working = zlib.inflateRawSync(working);
+          } catch {
+            working = null;
+          }
+        }
+      }
+
+      if (working) {
+        const decodedText = working.toString("latin1");
+        if (decodedText.includes("BT") && decodedText.includes("ET")) {
+          const extracted = extractTextOperatorsFromStream(decodedText)
+            .split("\n")
+            .filter(isReadablePdfLine)
+            .join("\n");
+          if (extracted.trim()) chunks.push(extracted);
+        }
+      }
+    }
+
+    cursor = eIdx + endStreamToken.length;
+  }
+
+  return {
+    text: chunks.join("\n").replace(/\n{3,}/g, "\n\n").trim(),
+    pages,
+  };
+}
+
 export async function extractUploadedDocument(file: {
   buffer: Buffer;
   originalname: string;
@@ -360,6 +597,7 @@ export async function extractUploadedDocument(file: {
   let extractedText = "";
   let pages = 1;
   let needsOcr = false;
+  let parserUsed: ExtractedUploadedDoc["parserUsed"] = "utf8";
 
   const lowerName = file.originalname.toLowerCase();
   const isPdf = file.mimetype === "application/pdf" || lowerName.endsWith(".pdf");
@@ -368,9 +606,19 @@ export async function extractUploadedDocument(file: {
     lowerName.endsWith(".docx");
 
   if (isPdf) {
-    const PDFParse = getPdfParseClass();
+    // Check PDF header magic bytes to catch genuinely invalid/corrupted files early
+    const header = file.buffer.subarray(0, 16).toString("ascii");
+    if (!header.includes("%PDF-")) {
+      throw new Error("File does not start with a valid %PDF header.");
+    }
+    if (file.buffer.toString("latin1").includes("/Encrypt")) {
+      throw new Error("PDF is password-protected or encrypted. Upload an unlocked copy.");
+    }
+
+    let pdfParseSucceeded = false;
     let parser: InstanceType<PdfParseConstructor> | null = null;
     try {
+      const PDFParse = getPdfParseClass();
       parser = new PDFParse({ data: new Uint8Array(file.buffer) });
       const parsed = await parser.getText();
       const rawText = (parsed.text ?? "").replace(/--\s*\d+\s*of\s*\d+\s*--/g, "").trim();
@@ -378,15 +626,31 @@ export async function extractUploadedDocument(file: {
       extractedText = sanitized.text;
       needsOcr = sanitized.needsOcr;
       pages = parsed.total ?? parsed.pages?.length ?? 1;
+      parserUsed = "pdf-parse";
+      pdfParseSucceeded = true;
+    } catch {
+      // Fallback for Vercel Serverless / Linux runtimes where pdfjs-dist worker fails to load
+      pdfParseSucceeded = false;
     } finally {
       await parser?.destroy().catch(() => {});
+    }
+
+    if (!pdfParseSucceeded) {
+      const pure = extractPdfTextPureNode(file.buffer);
+      const sanitized = sanitizeExtractedPdfText(pure.text);
+      extractedText = sanitized.text;
+      needsOcr = sanitized.needsOcr;
+      pages = pure.pages;
+      parserUsed = "pure-node-pdf";
     }
   } else if (isDocx) {
     extractedText = extractDocxText(file.buffer);
     needsOcr = extractedText.length < 20;
+    parserUsed = "docx-xml";
   } else {
     extractedText = file.buffer.toString("utf8").trim().slice(0, 60_000);
     needsOcr = extractedText.length < 10;
+    parserUsed = "utf8";
   }
 
   const detectedDocType = detectDocumentType(file.originalname, extractedText);
@@ -401,8 +665,63 @@ export async function extractUploadedDocument(file: {
     needsOcr,
     extractedText,
     detectedDocType,
+    parserUsed,
     parsedFields,
   };
+}
+
+export function computeShipmentDemurrageProbability(
+  port: string,
+  risk: "high" | "medium" | "low",
+): number {
+  const lower = port.toLowerCase();
+  if (lower.includes("dhaka") || lower.includes("airport") || lower.includes("hsia")) {
+    return risk === "high" ? 46 : risk === "medium" ? 28 : 14;
+  }
+  if (lower.includes("mongla")) {
+    return risk === "high" ? 58 : risk === "medium" ? 34 : 16;
+  }
+  // Chattogram Port default (highest yard congestion & 4-day free storage pressure)
+  return risk === "high" ? 78 : risk === "medium" ? 48 : 22;
+}
+
+export function sanitizeDiscrepanciesForCompliance<
+  T extends {
+    document?: string;
+    field?: string;
+    rule?: string;
+    severity?: string;
+    fix?: string;
+    found?: string;
+    expected?: string;
+  },
+>(items: T[]): T[] {
+  return items.map((item) => {
+    const next = { ...item };
+    const docAndField = `${next.document ?? ""} ${next.field ?? ""}`.toLowerCase();
+    const isBlOrShipmentDate =
+      /bill of lading|b\/l|on[- ]?board|shipment date|44c|latest.*ship/i.test(docAndField);
+
+    // Fix UCP 600 Article 28 hallucination (Article 28 is Insurance, NOT Ocean Bill of Lading)
+    if (isBlOrShipmentDate && next.rule && /art(?:icle)?\.?\s*28\b/i.test(next.rule)) {
+      next.rule = "UCP 600 Art. 20(a)(ii) / Field 44C";
+    }
+
+    // Block illegal B/L backdating or non-actionable/fraudulent B/L date-change advice
+    if (
+      next.fix &&
+      (/backdat/i.test(next.fix) ||
+        (/amend.*bill of lading|alter.*on[- ]?board|change.*shipment date.*bill of lading|present a bill of lading with a shipped[- ]?on[- ]?board date on or before/i.test(
+          next.fix,
+        ) &&
+          isBlOrShipmentDate))
+    ) {
+      next.fix =
+        "Request a SWIFT MT707 L/C amendment extending Field 44C (Latest Date of Shipment) or obtain a written buyer discrepancy waiver (never backdate or alter a Bill of Lading on-board date).";
+    }
+
+    return next;
+  });
 }
 
 export function deduplicateDiscrepancies<
@@ -412,10 +731,20 @@ export function deduplicateDiscrepancies<
   const byKey = new Map<string, T>();
   for (const item of items) {
     const fieldNorm = (item.field ?? "field").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const docNorm = (item.document ?? "").toLowerCase().trim();
     const isGoodsDesc = /description|45a|goods/.test(fieldNorm);
+    const isGrossWeight = /gross\s*weight|weight/.test(fieldNorm);
+    const isShipmentDate = /on board|shipment date|44c|latest ship/.test(fieldNorm);
+    const isHsCode = /hs\s*code|tariff/.test(fieldNorm);
     const key = isGoodsDesc
       ? "goods-description-45a"
-      : `${(item.document ?? "").toLowerCase().trim()}::${fieldNorm}`;
+      : isGrossWeight
+        ? "gross-weight-mismatch"
+        : isShipmentDate
+          ? "bl-shipment-date-44c"
+          : isHsCode
+            ? "hs-code-classification"
+            : `${docNorm}::${fieldNorm}`;
     const existing = byKey.get(key);
     if (
       !existing ||

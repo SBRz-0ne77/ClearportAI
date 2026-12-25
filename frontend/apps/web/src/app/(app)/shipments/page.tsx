@@ -144,6 +144,8 @@ export default function ShipmentsPage() {
             className="w-56"
           />
           <select
+            id="shipments-port-filter"
+            name="port"
             aria-label="Filter by port"
             value={portFilter}
             onChange={(e) => setPortFilter(e.target.value)}
@@ -155,6 +157,8 @@ export default function ShipmentsPage() {
             <option value="Dhaka Airport">Dhaka Airport</option>
           </select>
           <select
+            id="shipments-risk-filter"
+            name="risk"
             aria-label="Filter by risk"
             value={riskFilter}
             onChange={(e) => setRiskFilter(e.target.value as "" | RiskLevel)}

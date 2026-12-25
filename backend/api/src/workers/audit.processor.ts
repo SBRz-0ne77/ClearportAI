@@ -1,6 +1,10 @@
 import { internalAiAdapter } from "../integrations/ai-service.adapter.js";
 import { s3Adapter } from "../integrations/s3.adapter.js";
-import { deduplicateDiscrepancies } from "../lib/document-parser.js";
+import {
+  computeShipmentDemurrageProbability,
+  deduplicateDiscrepancies,
+  sanitizeDiscrepanciesForCompliance,
+} from "../lib/document-parser.js";
 import { logger } from "../lib/logger.js";
 import { withOrgContext } from "../lib/prisma.js";
 
@@ -115,7 +119,9 @@ export async function processAuditJob(
       const durationSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
 
       if (aiResult) {
-        const deduped = deduplicateDiscrepancies(aiResult.discrepancies);
+        const deduped = deduplicateDiscrepancies(
+          sanitizeDiscrepanciesForCompliance(aiResult.discrepancies),
+        );
         const lcField45A = aiResult.lc_field_45a?.trim() || context.audit!.lcField45A;
         const invoiceDescription =
           aiResult.invoice_description?.trim() || context.audit!.invoiceDescription;
@@ -188,7 +194,7 @@ export async function processAuditJob(
           },
         });
 
-        // Sync shipment docsSummary & risk so Dashboard and Shipments pages reflect audit state (BUG-009)
+        // Sync shipment docsSummary, risk, & port-adjusted demurrageProbability (BUG-009, M2)
         const sync = summarizeShipmentDocs(
           deduped.map((d) => ({ severity: d.severity ?? "medium" })),
           false,
@@ -198,6 +204,10 @@ export async function processAuditJob(
           data: {
             docsSummary: sync.docsSummary,
             risk: sync.risk,
+            demurrageProbability: computeShipmentDemurrageProbability(
+              context.shipment!.port,
+              sync.risk,
+            ),
           },
         });
       } else {

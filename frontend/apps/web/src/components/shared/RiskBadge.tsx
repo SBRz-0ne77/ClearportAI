@@ -7,15 +7,19 @@ export function RiskBadge({ risk, label }: { risk: RiskLevel; label?: string }) 
     <span
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-xs uppercase tracking-wide",
-        risk === "high" && "bg-destructive/12 text-destructive",
-        risk === "medium" && "bg-warning/20 text-foreground",
-        risk === "low" && "bg-success/15 text-success",
+        risk === "high" && "bg-destructive/15 text-destructive dark:bg-red-500/20 dark:text-red-300",
+        risk === "medium" && "bg-warning/20 text-foreground dark:bg-amber-500/20 dark:text-amber-200",
+        risk === "low" && "bg-success/15 text-success dark:bg-emerald-500/20 dark:text-emerald-300",
       )}
     >
       <span
         className={cn(
           "size-1.5 rounded-full",
-          risk === "high" ? "bg-destructive" : risk === "medium" ? "bg-warning" : "bg-success",
+          risk === "high"
+            ? "bg-destructive dark:bg-red-400"
+            : risk === "medium"
+              ? "bg-warning dark:bg-amber-400"
+              : "bg-success dark:bg-emerald-400",
         )}
       />
       {label ?? risk}

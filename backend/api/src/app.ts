@@ -1,6 +1,5 @@
 import express from "express";
 import cookieParser from "cookie-parser";
-import swaggerUi from "swagger-ui-express";
 import { env } from "./config/env.js";
 import { openApiSpec } from "./docs/openapi.js";
 import { isDatabaseEnabled, prisma } from "./lib/prisma.js";
@@ -40,11 +39,31 @@ export function createApp() {
   // 4. Global rate limiting
   app.use(globalRateLimiter);
 
-  // 5. OpenAPI 3.1 Docs + Swagger UI
+  // 5. OpenAPI 3.1 Docs + Swagger UI (direct HTML handler avoids Next.js/Vercel trailing-slash redirect loop)
   app.get("/api/docs/openapi.json", (_req, res) => {
     res.json(openApiSpec);
   });
-  app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApiSpec));
+  app.get(["/api/docs", "/api/docs/"], (_req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ClearPort AI — OpenAPI 3.1 Reference</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css" />
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
+  <script>
+    window.onload = function () {
+      window.ui = SwaggerUIBundle({ url: "/api/docs/openapi.json", dom_id: "#swagger-ui" });
+    };
+  </script>
+</body>
+</html>`);
+  });
 
   // 6. Session resolution (HTTP-only cookies)
   app.use(attachSessionMiddleware);

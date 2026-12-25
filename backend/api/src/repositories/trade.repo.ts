@@ -6,7 +6,11 @@ import type {
   ShipmentQuery,
 } from "@clearport/contracts";
 import { isDatabaseEnabled, prisma, withOrgContext } from "../lib/prisma.js";
-import { parseFieldsFromPacketFiles } from "../lib/document-parser.js";
+import {
+  computeShipmentDemurrageProbability,
+  parseFieldsFromPacketFiles,
+} from "../lib/document-parser.js";
+import { ragEngine } from "../lib/rag-engine.js";
 import {
   AUDIT_PIPELINE_STEPS,
   LATEST_PORT_SNAPSHOT,
@@ -187,7 +191,7 @@ export const tradeRepo = {
         lcExpiry: input.lcExpiry,
         docsSummary: "Pending audit",
         risk: "medium",
-        demurrageProbability: 35,
+        demurrageProbability: computeShipmentDemurrageProbability(input.port, "medium"),
         valueUsd: input.valueUsd,
         freeStorageDays: input.freeStorageDays,
         status: "active",
@@ -216,7 +220,7 @@ export const tradeRepo = {
           lcExpiry: input.lcExpiry,
           docsSummary: "Pending audit",
           risk: "medium",
-          demurrageProbability: 35,
+          demurrageProbability: computeShipmentDemurrageProbability(input.port, "medium"),
           valueUsd: input.valueUsd,
           freeStorageDays: input.freeStorageDays,
           status: "active",
@@ -401,6 +405,16 @@ export const tradeRepo = {
 
     if (!shipment) return null;
 
+    // Index uploaded document text into tenant-scoped RAG store (pgvector DocumentChunk or in-memory)
+    if (packetFiles.length > 0) {
+      await ragEngine.indexPacketDocuments({
+        organizationId: orgId,
+        shipmentDbId: shipment.dbId,
+        shipmentReference: shipment.shipmentReference,
+        files: packetFiles,
+      });
+    }
+
     const initialLc45A =
       parsed.lcField45A ??
       (parsed.isPortOrCustomsCircular
@@ -583,6 +597,7 @@ export const tradeRepo = {
       const sync = summarizeDocsAfterChange(audit.discrepancies, audit.humanApproved);
       shipment.docsSummary = sync.docsSummary;
       shipment.risk = sync.risk;
+      shipment.demurrageProbability = computeShipmentDemurrageProbability(shipment.port, sync.risk);
       return audit;
     }
 
@@ -625,7 +640,11 @@ export const tradeRepo = {
       const sync = summarizeDocsAfterChange(updatedDiscrepancies, latest.humanApproved);
       await tx.shipment.update({
         where: { id: shipment.dbId },
-        data: { docsSummary: sync.docsSummary, risk: sync.risk },
+        data: {
+          docsSummary: sync.docsSummary,
+          risk: sync.risk,
+          demurrageProbability: computeShipmentDemurrageProbability(shipment.port, sync.risk),
+        },
       });
     });
 
@@ -643,6 +662,7 @@ export const tradeRepo = {
       const sync = summarizeDocsAfterChange(audit.discrepancies, true);
       shipment.docsSummary = sync.docsSummary;
       shipment.risk = sync.risk;
+      shipment.demurrageProbability = computeShipmentDemurrageProbability(shipment.port, sync.risk);
       return audit;
     }
 
@@ -663,7 +683,11 @@ export const tradeRepo = {
       const sync = summarizeDocsAfterChange(latest.discrepancies, true);
       await tx.shipment.update({
         where: { id: shipment.dbId },
-        data: { docsSummary: sync.docsSummary, risk: sync.risk },
+        data: {
+          docsSummary: sync.docsSummary,
+          risk: sync.risk,
+          demurrageProbability: computeShipmentDemurrageProbability(shipment.port, sync.risk),
+        },
       });
     });
 

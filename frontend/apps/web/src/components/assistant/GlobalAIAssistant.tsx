@@ -190,13 +190,13 @@ export function GlobalAIAssistant() {
 
   return (
     <>
-      {/* Always-on floating bottom-right ClearPort AI launcher pill across every page */}
+      {/* Always-on floating bottom-right ClearPort AI launcher pill across every page (z-30 sits cleanly under mobile sidebar backdrop z-40) */}
       {!isOpen && (
         <button
           type="button"
           onClick={() => open()}
           aria-label="Open ClearPort AI Assistant"
-          className="group fixed bottom-5 right-5 z-50 flex items-center gap-2.5 rounded-full border border-accent/40 bg-ink px-4 py-3 text-sm font-medium text-ink-foreground shadow-signal transition-all hover:scale-[1.02] hover:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="group fixed bottom-5 right-5 z-30 flex items-center gap-2.5 rounded-full border border-accent/40 bg-ink px-4 py-3 text-sm font-medium text-ink-foreground shadow-signal transition-all hover:scale-[1.02] hover:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <span className="relative flex size-7 items-center justify-center rounded-full bg-accent text-accent-foreground">
             <Bot className="size-4" />
@@ -274,8 +274,8 @@ export function GlobalAIAssistant() {
               </div>
             </div>
 
-            {/* 4-Agent Switcher Pills */}
-            <div className="mt-3 flex gap-1.5 overflow-x-auto pb-0.5">
+            {/* 4-Agent Switcher Pills (2x2 grid on narrow mobile screens so Optimizer tab is never clipped) */}
+            <div className="mt-3 grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
               {AGENTS.map((a) => {
                 const TabIcon = agentIcons[a.id];
                 const active = a.id === agent.id;
@@ -285,14 +285,14 @@ export function GlobalAIAssistant() {
                     type="button"
                     onClick={() => setActiveAgent(a.id, true)}
                     className={cn(
-                      "flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                      "flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors sm:justify-start sm:py-1",
                       active
                         ? "bg-accent text-accent-foreground"
                         : "bg-ink-foreground/10 text-ink-foreground/80 hover:bg-ink-foreground/15 hover:text-ink-foreground",
                     )}
                   >
-                    <TabIcon className="size-3" />
-                    {a.shortName}
+                    <TabIcon className="size-3 shrink-0" />
+                    <span className="truncate">{a.shortName}</span>
                   </button>
                 );
               })}

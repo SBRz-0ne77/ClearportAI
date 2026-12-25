@@ -1,6 +1,14 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import request from "supertest";
 import { createApp } from "../app.js";
+import {
+  computeShipmentDemurrageProbability,
+  extractPdfTextPureNode,
+  runDeterministicDocumentAudit,
+  sanitizeDiscrepanciesForCompliance,
+} from "../lib/document-parser.js";
 
 const app = createApp();
 
@@ -262,11 +270,41 @@ describe("ClearPort Express.js 5 API Gateway", () => {
     expect(gmailRes.body.data.user.csrfToken).toBeTruthy();
   });
 
-  it("streams ClearPort AI assistant responses from Express /api/v1/ai/chat with active audit context (BUG-010)", async () => {
+  it("streams ClearPort AI assistant responses from Express /api/v1/ai/chat with active audit & RAG context (BUG-010)", async () => {
     const agent = request.agent(app);
     await agent
       .post("/api/v1/auth/login")
       .send({ email: "rahim@meghnaapparels.com", password: "ClearPort2026!" });
+
+    // Verify RAG status endpoint shows indexed chunks from prior audit
+    const ragStatus = await agent.get("/api/v1/ai/rag/status");
+    expect(ragStatus.status).toBe(200);
+    expect(ragStatus.body.data.embeddingDimension).toBe(768);
+    expect(ragStatus.body.data.indexedChunks).toBeGreaterThan(0);
+
+    // Verify internal RAG retrieval returns uploaded document chunks strictly scoped to org
+    const retrieveMeghna = await request(app)
+      .post("/api/v1/internal/retrieval/search")
+      .set("X-Organization-ID", "org-meghna-apparels")
+      .send({ query: "Nordic Knitwear polo shirts 4,820 kg", top_k: 5 });
+    expect(retrieveMeghna.status).toBe(200);
+    expect(
+      (retrieveMeghna.body.results as Array<{ text: string }>).some((r) =>
+        r.text.includes("Nordic Knitwear"),
+      ),
+    ).toBe(true);
+
+    // Tenant isolation: Delta Knitwear must NOT retrieve Meghna Apparels' uploaded chunks
+    const retrieveDelta = await request(app)
+      .post("/api/v1/internal/retrieval/search")
+      .set("X-Organization-ID", "org-delta-knitwear")
+      .send({ query: "Nordic Knitwear polo shirts 4,820 kg", top_k: 5 });
+    expect(retrieveDelta.status).toBe(200);
+    expect(
+      (retrieveDelta.body.results as Array<{ text: string }>).some((r) =>
+        r.text.includes("Nordic Knitwear"),
+      ),
+    ).toBe(false);
 
     const res = await agent
       .post("/api/v1/ai/chat")
@@ -278,5 +316,95 @@ describe("ClearPort Express.js 5 API Gateway", () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain("UCP 600");
     expect(res.text).toContain("SHP-2411");
+  });
+
+  it("extracts real PDF files via /api/v1/documents/extract and pure-Node PDF fallback", async () => {
+    const samplePdfPath = path.resolve(
+      process.cwd(),
+      "../doc_sample_test/CPA_Chattogram_Port_Doc_05_ffeb0648.pdf",
+    );
+    if (fs.existsSync(samplePdfPath)) {
+      const pdfBuf = fs.readFileSync(samplePdfPath);
+      const res = await request(app)
+        .post("/api/v1/documents/extract")
+        .attach("file", pdfBuf, {
+          filename: "CPA_Chattogram_Port_Doc_05_ffeb0648.pdf",
+          contentType: "application/pdf",
+        });
+      expect(res.status).toBe(200);
+      expect(res.body.data.detectedDocType).toBe("Bangladesh Port / Customs Circular");
+      expect(res.body.data.pages).toBeGreaterThanOrEqual(1);
+    }
+
+    // Minimal valid uncompressed PDF with BT...ET text operator to verify pure-Node fallback directly
+    const minimalPdf = Buffer.from(
+      "%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\n2 0 obj<< /Length 74 >>stream\nBT /F1 12 Tf (SWIFT MT700 Field 45A: COTTON POLO SHIRTS HS 6105.10.00) Tj ET\nendstream\nendobj\n%%EOF",
+      "latin1",
+    );
+    const pure = extractPdfTextPureNode(minimalPdf);
+    expect(pure.text).toContain("COTTON POLO SHIRTS HS 6105.10.00");
+
+    const uploadRes = await request(app)
+      .post("/api/v1/documents/extract")
+      .attach("file", minimalPdf, {
+        filename: "LC_MINIMAL.pdf",
+        contentType: "application/pdf",
+      });
+    expect(uploadRes.status).toBe(200);
+    expect(uploadRes.body.data.extractedText).toContain("COTTON POLO SHIRTS");
+  });
+
+  it("serves Swagger UI on /api/docs and /api/docs/ without redirect loops (H3)", async () => {
+    const res1 = await request(app).get("/api/docs");
+    expect(res1.status).toBe(200);
+    expect(res1.text).toContain("SwaggerUIBundle");
+    expect(res1.text).toContain("/api/docs/openapi.json");
+
+    const res2 = await request(app).get("/api/docs/");
+    expect(res2.status).toBe(200);
+    expect(res2.text).toContain("SwaggerUIBundle");
+  });
+
+  it("enforces UCP 600 compliance guardrails: blocks B/L backdating, fixes Art. 28 hallucination, catches 540 kg weight mismatch, and computes dynamic demurrage probability (C2, H1, H2, M2)", () => {
+    const sanitized = sanitizeDiscrepanciesForCompliance([
+      {
+        severity: "high",
+        document: "Bill of Lading",
+        rule: "UCP 600 Article 28",
+        field: "Shipped on Board Date",
+        found: "Nov 30, 2026",
+        expected: "On or before Nov 29, 2026",
+        fix: "Request the carrier to issue a backdated B/L or amend the Bill of Lading shipment date.",
+      },
+    ]);
+    expect(sanitized[0]?.rule).toBe("UCP 600 Art. 20(a)(ii) / Field 44C");
+    expect(sanitized[0]?.fix).toContain("SWIFT MT707");
+    expect(sanitized[0]?.fix).toContain("never backdate");
+
+    const audit = runDeterministicDocumentAudit({
+      shipmentProduct: "Men's 100% Cotton Knitted Polo Shirts",
+      lcField45a: "MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00",
+      invoiceDescription: "Mens cotton polo t-shirts, HS 6109.10.00",
+      documentContext: [
+        "[SWIFT MT700 Letter of Credit - LC_SHP-3001.pdf]",
+        ":20: LC-SE-2026-88412",
+        ":44C: 2026-11-29",
+        ":45A: MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00",
+        "",
+        "[Packing List - PL_SHP-3001.pdf]",
+        "Packing List Gross Weight: 4,820 kg",
+        "",
+        "[Bill of Lading - BL_SHP-3001.pdf]",
+        "B/L NO. MAEU-88213-BD",
+        "Shipped on Board Date: Nov 30, 2026",
+        "B/L Gross Weight: 4,280 kg",
+      ].join("\n"),
+    });
+    expect(audit.discrepancies.some((d) => /weight/i.test(d.field) && d.found.includes("4,820"))).toBe(true);
+    expect(audit.discrepancies.some((d) => /20/.test(d.rule))).toBe(true);
+
+    expect(computeShipmentDemurrageProbability("Chattogram", "high")).toBe(78);
+    expect(computeShipmentDemurrageProbability("Chattogram", "low")).toBe(22);
+    expect(computeShipmentDemurrageProbability("Dhaka Airport", "low")).toBe(14);
   });
 });

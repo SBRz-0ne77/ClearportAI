@@ -148,6 +148,8 @@ export default function AuditResultPage() {
   const openDiscrepancies = audit.discrepancies.filter((d) => !d.resolved);
   const highCount = openDiscrepancies.filter((d) => d.severity === "high").length;
   const estDelayDays = highCount > 0 ? Math.min(7, highCount * 2) : openDiscrepancies.length > 0 ? 1 : 0;
+  const invoiceMatchesLc =
+    audit.lcField45A.trim().toLowerCase() === audit.invoiceDescription.trim().toLowerCase();
 
   return (
     <div>
@@ -211,11 +213,19 @@ export default function AuditResultPage() {
           <p className="font-mono text-xs uppercase text-muted-foreground">L/C Field 45A — Goods</p>
           <p className="mt-2 font-mono text-sm">{audit.lcField45A}</p>
           <p className="mt-5 font-mono text-xs uppercase text-muted-foreground">
-            {audit.correctedDraftApplied ? "Corrected Invoice Draft (Ready)" : "Invoice description"}
+            {audit.correctedDraftApplied
+              ? "Corrected Invoice Draft (Ready)"
+              : invoiceMatchesLc
+                ? "Invoice description (Matches L/C Field 45A)"
+                : "Invoice description"}
           </p>
           {audit.correctedDraftApplied ? (
             <div className="mt-2 rounded border border-success/30 bg-success/10 p-3 font-mono text-sm">
               <p>{audit.correctedInvoiceDescription}</p>
+            </div>
+          ) : invoiceMatchesLc ? (
+            <div className="mt-2 rounded border border-success/30 bg-success/10 p-3 font-mono text-sm">
+              <p>{audit.invoiceDescription}</p>
             </div>
           ) : (
             <p className="mt-2 rounded bg-destructive/10 p-2 font-mono text-sm">
@@ -223,14 +233,16 @@ export default function AuditResultPage() {
             </p>
           )}
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant={audit.correctedDraftApplied ? "outline" : "default"}
-              onClick={() => void applyDraft()}
-              disabled={busy || audit.correctedDraftApplied}
-            >
-              {audit.correctedDraftApplied ? "Corrected draft ready" : "Generate corrected draft"}
-            </Button>
+            {!invoiceMatchesLc && (
+              <Button
+                type="button"
+                variant={audit.correctedDraftApplied ? "outline" : "default"}
+                onClick={() => void applyDraft()}
+                disabled={busy || audit.correctedDraftApplied}
+              >
+                {audit.correctedDraftApplied ? "Corrected draft ready" : "Generate corrected draft"}
+              </Button>
+            )}
             {audit.correctedDraftApplied && (
               <>
                 <Button
@@ -274,15 +286,15 @@ export default function AuditResultPage() {
                 </Button>
               </>
             )}
-            {audit.correctedDraftApplied && !audit.humanApproved && (
+            {(audit.correctedDraftApplied || invoiceMatchesLc) && !audit.humanApproved && (
               <Button
                 type="button"
-                variant="secondary"
+                variant={invoiceMatchesLc ? "default" : "secondary"}
                 disabled={busy}
                 onClick={() => void approveDraft()}
                 title={user ? "Record human approval" : "Sign in to record human approval"}
               >
-                Approve draft (HITL)
+                {invoiceMatchesLc ? "Approve packet (HITL)" : "Approve draft (HITL)"}
               </Button>
             )}
             {audit.humanApproved && (
