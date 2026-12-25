@@ -3,6 +3,7 @@ import { Router } from "express";
 import multer from "multer";
 import { presignDocumentSchema } from "@clearport/contracts";
 import { env } from "../../config/env.js";
+import { internalAiAdapter } from "../../integrations/ai-service.adapter.js";
 import { s3Adapter } from "../../integrations/s3.adapter.js";
 import { extractUploadedDocument } from "../../lib/document-parser.js";
 import { badRequest, notFound } from "../../lib/http-error.js";
@@ -26,11 +27,20 @@ documentsRouter.post("/extract", upload.single("file"), async (req, res) => {
   }
 
   try {
-    const result = await extractUploadedDocument({
-      buffer: file.buffer,
-      originalname: file.originalname,
-      mimetype: file.mimetype,
-    });
+    const result = await extractUploadedDocument(
+      {
+        buffer: file.buffer,
+        originalname: file.originalname,
+        mimetype: file.mimetype,
+      },
+      {
+        ocrImage: (base64DataUrl) =>
+          internalAiAdapter.ocrImageWithVision({
+            base64DataUrl,
+            fileName: file.originalname,
+          }),
+      },
+    );
     sendSuccess(req, res, result);
   } catch (err) {
     logger.warn({ err, fileName: file.originalname }, "Document extraction failed");
