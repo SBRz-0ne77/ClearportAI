@@ -108,7 +108,7 @@ export default function RegisterPage() {
                 type={showPassword ? "text" : "password"}
                 autoComplete="new-password"
                 className="pr-10"
-                placeholder="Min. 8 characters"
+                placeholder="Min. 8 chars (letters & numbers)"
                 {...register("password")}
               />
               <button

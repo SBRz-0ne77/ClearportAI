@@ -23,6 +23,8 @@ services:
         value: https://api.groq.com/openai/v1
       - key: LOCAL_LLM_MODEL
         value: qwen/qwen3.8-27b
+      - key: LOCAL_LLM_FALLBACK_MODELS
+        value: openai/gpt-oss-120b,openai/gpt-oss-20b
       - key: LOCAL_LLM_API_KEY
         sync: false
       - key: S3_BUCKET

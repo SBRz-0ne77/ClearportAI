@@ -14,19 +14,21 @@ import {
   Route as RouteIcon,
   Settings,
 } from "lucide-react";
+import { useLocaleStore } from "@/stores/use-locale-store";
 import { useSidebarStore } from "@/stores/use-sidebar-store";
 import { cn } from "@/lib/utils";
 
 export const dashboardNav = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/audit/new", label: "Document Audit", icon: FileSearch },
-  { href: "/forecast", label: "Port Forecast", icon: Gauge },
-  { href: "/optimize", label: "Optimizer", icon: RouteIcon },
-  { href: "/shipments", label: "Shipments", icon: Package },
+  { href: "/dashboard", label: "Dashboard", labelBn: "ড্যাশবোর্ড", icon: LayoutDashboard },
+  { href: "/audit/new", label: "Document Audit", labelBn: "ডকুমেন্ট অডিট", icon: FileSearch },
+  { href: "/forecast", label: "Port Forecast", labelBn: "বন্দর পূর্বাভাস", icon: Gauge },
+  { href: "/optimize", label: "Optimizer", labelBn: "খরচ অপ্টিমাইজার", icon: RouteIcon },
+  { href: "/shipments", label: "Shipments", labelBn: "শিপমেন্ট তালিকা", icon: Package },
 ] as const;
 
 export function AppSidebarShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const locale = useLocaleStore((s) => s.locale);
   const { isOpen, mobileOpen, setIsOpen, setMobileOpen } = useSidebarStore();
   const [isMobile, setIsMobile] = useState(false);
 
@@ -153,7 +155,7 @@ export function AppSidebarShell({ children }: { children: ReactNode }) {
                   )}
                 >
                   <n.icon className="size-4 shrink-0" />
-                  <span>{n.label}</span>
+                  <span>{locale === "bn" ? n.labelBn : n.label}</span>
                 </Link>
               ))}
             </nav>
@@ -168,7 +170,7 @@ export function AppSidebarShell({ children }: { children: ReactNode }) {
                 )}
               >
                 <Settings className="size-3.5 shrink-0" />
-                <span>Organization &amp; Audit</span>
+                <span>{locale === "bn" ? "অর্গানাইজেশন ও সেফটি" : "Organization & Audit"}</span>
               </Link>
               <div className="rounded-md border border-sidebar-border p-3 text-xs">
                 <p className="font-mono uppercase tracking-wider text-sidebar-primary">ClearPort AI</p>
@@ -179,8 +181,8 @@ export function AppSidebarShell({ children }: { children: ReactNode }) {
         )}
       </aside>
 
-      {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+      {/* Main Content Area (bottom clearance on mobile prevents floating ClearPort AI pill from overlapping cards) */}
+      <div className="flex min-w-0 flex-1 flex-col pb-20 md:pb-0">{children}</div>
     </div>
   );
 }

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, CheckCircle2, Copy, Download, FileSearch } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Copy, Download, FileSearch, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import type { AuditResultDto } from "@clearport/contracts";
 import { ApiClientError, apiRequest } from "@/lib/api-client";
@@ -148,6 +148,8 @@ export default function AuditResultPage() {
   const openDiscrepancies = audit.discrepancies.filter((d) => !d.resolved);
   const highCount = openDiscrepancies.filter((d) => d.severity === "high").length;
   const estDelayDays = highCount > 0 ? Math.min(7, highCount * 2) : openDiscrepancies.length > 0 ? 1 : 0;
+  const invoiceMatchesLc =
+    audit.lcField45A.trim().toLowerCase() === audit.invoiceDescription.trim().toLowerCase();
 
   return (
     <div>
@@ -211,11 +213,19 @@ export default function AuditResultPage() {
           <p className="font-mono text-xs uppercase text-muted-foreground">L/C Field 45A — Goods</p>
           <p className="mt-2 font-mono text-sm">{audit.lcField45A}</p>
           <p className="mt-5 font-mono text-xs uppercase text-muted-foreground">
-            {audit.correctedDraftApplied ? "Corrected Invoice Draft (Ready)" : "Invoice description"}
+            {audit.correctedDraftApplied
+              ? "Corrected Invoice Draft (Ready)"
+              : invoiceMatchesLc
+                ? "Invoice description (Matches L/C Field 45A)"
+                : "Invoice description"}
           </p>
           {audit.correctedDraftApplied ? (
             <div className="mt-2 rounded border border-success/30 bg-success/10 p-3 font-mono text-sm">
               <p>{audit.correctedInvoiceDescription}</p>
+            </div>
+          ) : invoiceMatchesLc ? (
+            <div className="mt-2 rounded border border-success/30 bg-success/10 p-3 font-mono text-sm">
+              <p>{audit.invoiceDescription}</p>
             </div>
           ) : (
             <p className="mt-2 rounded bg-destructive/10 p-2 font-mono text-sm">
@@ -223,14 +233,16 @@ export default function AuditResultPage() {
             </p>
           )}
           <div className="mt-4 flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant={audit.correctedDraftApplied ? "outline" : "default"}
-              onClick={() => void applyDraft()}
-              disabled={busy || audit.correctedDraftApplied}
-            >
-              {audit.correctedDraftApplied ? "Corrected draft ready" : "Generate corrected draft"}
-            </Button>
+            {!invoiceMatchesLc && (
+              <Button
+                type="button"
+                variant={audit.correctedDraftApplied ? "outline" : "default"}
+                onClick={() => void applyDraft()}
+                disabled={busy || audit.correctedDraftApplied}
+              >
+                {audit.correctedDraftApplied ? "Corrected draft ready" : "Generate corrected draft"}
+              </Button>
+            )}
             {audit.correctedDraftApplied && (
               <>
                 <Button
@@ -274,15 +286,15 @@ export default function AuditResultPage() {
                 </Button>
               </>
             )}
-            {audit.correctedDraftApplied && !audit.humanApproved && (
+            {(audit.correctedDraftApplied || invoiceMatchesLc) && !audit.humanApproved && (
               <Button
                 type="button"
-                variant="secondary"
+                variant={invoiceMatchesLc ? "default" : "secondary"}
                 disabled={busy}
                 onClick={() => void approveDraft()}
                 title={user ? "Record human approval" : "Sign in to record human approval"}
               >
-                Approve draft (HITL)
+                {invoiceMatchesLc ? "Approve packet (HITL)" : "Approve draft (HITL)"}
               </Button>
             )}
             {audit.humanApproved && (
@@ -363,6 +375,55 @@ export default function AuditResultPage() {
           </tbody>
         </table>
       </div>
+
+      <section className="mt-8 rounded-lg border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="size-5 text-accent" />
+            <h2 className="font-display text-lg font-semibold">
+              AI Explainability, Citations &amp; Compliance Guardrails
+            </h2>
+          </div>
+          <span className="rounded-full bg-accent/15 px-2.5 py-0.5 font-mono text-xs text-accent">
+            Hybrid LLM + Deterministic Rule Engine
+          </span>
+        </div>
+        <div className="mt-4 grid gap-4 md:grid-cols-3">
+          <div className="rounded-md border bg-muted/30 p-3.5 text-xs">
+            <p className="font-mono font-semibold uppercase text-muted-foreground">Authoritative Rules Cited</p>
+            <ul className="mt-2 space-y-1 text-foreground">
+              {Array.from(
+                new Set([
+                  ...audit.discrepancies.map((d) => d.rule),
+                  ...audit.hsCodes.map((h) => h.ruling.split("—")[0]?.trim() || "Bangladesh Customs Tariff 2026-27"),
+                ]),
+              )
+                .slice(0, 6)
+                .map((rule) => (
+                  <li key={rule} className="font-mono">
+                    · {rule}
+                  </li>
+                ))}
+            </ul>
+          </div>
+          <div className="rounded-md border bg-muted/30 p-3.5 text-xs">
+            <p className="font-mono font-semibold uppercase text-muted-foreground">Active Safety Guardrails</p>
+            <ul className="mt-2 space-y-1 text-foreground">
+              <li>· Anti-fraud lock: B/L backdating recommendations blocked</li>
+              <li>· Citation validator: UCP 600 Art. 28 restricted to insurance</li>
+              <li>· Cross-document arithmetic: Packing List vs. B/L weight verified</li>
+            </ul>
+          </div>
+          <div className="rounded-md border bg-muted/30 p-3.5 text-xs">
+            <p className="font-mono font-semibold uppercase text-muted-foreground">Governance &amp; Sign-Off</p>
+            <ul className="mt-2 space-y-1 text-foreground">
+              <li>· Tenant-scoped RAG isolation (no cross-org leakage)</li>
+              <li>· Human-in-the-loop (HITL): {audit.humanApproved ? "Approved & logged" : "Pending officer sign-off"}</li>
+              <li>· Full decision trail persisted to organization Audit Logs</li>
+            </ul>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

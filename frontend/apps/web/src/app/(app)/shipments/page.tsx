@@ -13,6 +13,26 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useSessionStore } from "@/stores/use-session-store";
 
+function defaultShortDate(daysFromNow: number): string {
+  return new Date(Date.now() + daysFromNow * 86_400_000).toLocaleDateString("en-US", {
+    month: "short",
+    day: "2-digit",
+  });
+}
+
+function makeDefaultShipmentForm() {
+  return {
+    shipmentReference: "",
+    buyer: "",
+    product: "",
+    port: "Chattogram",
+    eta: defaultShortDate(4),
+    lcExpiry: defaultShortDate(12),
+    valueUsd: "75000",
+    freeStorageDays: "4",
+  };
+}
+
 export default function ShipmentsPage() {
   const { user, loaded: initialized } = useSessionStore();
   const [q, setQ] = useState("");
@@ -24,16 +44,7 @@ export default function ShipmentsPage() {
   const [needsAuth, setNeedsAuth] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({
-    shipmentReference: "",
-    buyer: "",
-    product: "",
-    port: "Chattogram",
-    eta: "Dec 20",
-    lcExpiry: "Dec 28",
-    valueUsd: "75000",
-    freeStorageDays: "4",
-  });
+  const [form, setForm] = useState(makeDefaultShipmentForm);
 
   const pageSize = 10;
 
@@ -84,6 +95,8 @@ export default function ShipmentsPage() {
     e.preventDefault();
     setSaving(true);
     try {
+      const parsedValue = Number(form.valueUsd);
+      const parsedFreeDays = Number(form.freeStorageDays);
       const res = await apiRequest<{ shipment: ShipmentDto }>("/shipments", {
         method: "POST",
         body: JSON.stringify({
@@ -93,22 +106,16 @@ export default function ShipmentsPage() {
           port: form.port,
           eta: form.eta.trim(),
           lcExpiry: form.lcExpiry.trim(),
-          valueUsd: Number(form.valueUsd) || 50000,
-          freeStorageDays: Number(form.freeStorageDays) || 4,
+          valueUsd: Number.isFinite(parsedValue) && form.valueUsd.trim() !== "" ? parsedValue : 50000,
+          freeStorageDays:
+            Number.isInteger(parsedFreeDays) && form.freeStorageDays.trim() !== ""
+              ? parsedFreeDays
+              : 4,
         }),
       });
       setShipments((prev) => [res.shipment, ...prev]);
       setShowCreate(false);
-      setForm({
-        shipmentReference: "",
-        buyer: "",
-        product: "",
-        port: "Chattogram",
-        eta: "Dec 20",
-        lcExpiry: "Dec 28",
-        valueUsd: "75000",
-        freeStorageDays: "4",
-      });
+      setForm(makeDefaultShipmentForm());
       toast.success(`Shipment ${res.shipment.shipmentReference} created.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not create shipment.");
@@ -144,6 +151,8 @@ export default function ShipmentsPage() {
             className="w-56"
           />
           <select
+            id="shipments-port-filter"
+            name="port"
             aria-label="Filter by port"
             value={portFilter}
             onChange={(e) => setPortFilter(e.target.value)}
@@ -155,6 +164,8 @@ export default function ShipmentsPage() {
             <option value="Dhaka Airport">Dhaka Airport</option>
           </select>
           <select
+            id="shipments-risk-filter"
+            name="risk"
             aria-label="Filter by risk"
             value={riskFilter}
             onChange={(e) => setRiskFilter(e.target.value as "" | RiskLevel)}
@@ -257,8 +268,21 @@ export default function ShipmentsPage() {
               className="mt-1 font-mono"
             />
           </div>
-          <div className="flex items-end">
-            <Button type="submit" className="w-full" disabled={saving}>
+          <div>
+            <Label htmlFor="shp-free">Free Storage (days)</Label>
+            <Input
+              id="shp-free"
+              type="number"
+              min={0}
+              max={30}
+              required
+              value={form.freeStorageDays}
+              onChange={(e) => setForm((p) => ({ ...p, freeStorageDays: e.target.value }))}
+              className="mt-1 font-mono"
+            />
+          </div>
+          <div className="flex items-end sm:col-span-2 lg:col-span-4">
+            <Button type="submit" className="w-full sm:w-auto" disabled={saving}>
               {saving ? "Saving…" : "Save shipment"}
             </Button>
           </div>

@@ -13,6 +13,7 @@ import {
 } from "@clearport/contracts";
 import { apiRequest } from "@/lib/api-client";
 import { PageHeader } from "@/components/shared/RiskBadge";
+import { useLocaleStore } from "@/stores/use-locale-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,7 +30,9 @@ function formatTimelineDate(day: number, dateLabel?: string): string {
 }
 
 export default function ForecastPage() {
+  const locale = useLocaleStore((s) => s.locale);
   const [result, setResult] = useState<PortForecastResultDto | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
 
   const {
     register,
@@ -58,9 +61,10 @@ export default function ForecastPage() {
         method: "POST",
         body: JSON.stringify(values),
       });
+      setFetchError(null);
       setResult(data);
-    } catch {
-      // handled via inline validation state
+    } catch (err) {
+      setFetchError(err instanceof Error ? err.message : "Could not load port forecast.");
     }
   };
 
@@ -85,7 +89,19 @@ export default function ForecastPage() {
 
   return (
     <div>
-      <PageHeader kicker="Forecast" title="Port delay & demurrage risk" />
+      <PageHeader
+        kicker={locale === "bn" ? "বন্দর পূর্বাভাস" : "Forecast"}
+        title={locale === "bn" ? "বন্দর বিলম্ব ও ডেমারেজ ঝুঁকি" : "Port delay & demurrage risk"}
+      />
+
+      {fetchError && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+        >
+          {fetchError}
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <form
@@ -190,17 +206,23 @@ export default function ForecastPage() {
 
         <div className="rounded-lg border bg-card p-5">
           <p className="font-display font-semibold">Timeline</p>
-          <ol className="mt-4 space-y-4 border-l pl-4">
-            {(result?.timeline ?? []).map((t) => (
-              <li key={`${t.day}-${t.label}`} className="relative">
-                <span className="absolute -left-[21px] top-1.5 size-2.5 rounded-full bg-accent" />
-                <p className="font-mono text-xs text-muted-foreground">
-                  {formatTimelineDate(t.day, t.dateLabel)}
-                </p>
-                <p className="text-sm">{t.label}</p>
-              </li>
-            ))}
-          </ol>
+          {hasValidationErrors ? (
+            <p className="mt-4 text-sm text-muted-foreground">
+              Enter valid ETA, yard congestion, free storage, and L/C cutoff values to compute the port timeline.
+            </p>
+          ) : (
+            <ol className="mt-4 space-y-4 border-l pl-4">
+              {(result?.timeline ?? []).map((t) => (
+                <li key={`${t.day}-${t.label}`} className="relative">
+                  <span className="absolute -left-[21px] top-1.5 size-2.5 rounded-full bg-accent" />
+                  <p className="font-mono text-xs text-muted-foreground">
+                    {formatTimelineDate(t.day, t.dateLabel)}
+                  </p>
+                  <p className="text-sm">{t.label}</p>
+                </li>
+              ))}
+            </ol>
+          )}
         </div>
       </div>
 

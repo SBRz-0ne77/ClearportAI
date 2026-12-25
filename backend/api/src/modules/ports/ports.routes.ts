@@ -66,14 +66,18 @@ function computePortForecast(params: {
     (params.freeStorageDays - 4) * 0.06 -
     slackDays * 0.05;
 
-  const probability = Math.round(Math.min(0.97, Math.max(0.05, rawProbability)) * 100);
+  const baseProbability = Math.round(Math.min(0.97, Math.max(0.05, rawProbability)) * 100);
+  const probability = slackDays < 0 ? Math.max(baseProbability, 88) : baseProbability;
   const risk: RiskLevel = probability >= 60 ? "high" : probability >= 35 ? "medium" : "low";
+  const overdueDays = Math.abs(slackDays);
   const advisory =
-    probability >= 60
-      ? `High risk at ${params.port}: expected gate-out (${turnaroundDays}d) threatens free storage. Act within 24 hours.`
-      : probability >= 35
-        ? `Moderate risk at ${params.port}: ${turnaroundDays}-day expected dwell. Pre-clear Bill of Entry and monitor daily.`
-        : `Low risk at ${params.port}: ${turnaroundDays}-day expected turnaround clears comfortably inside free storage.`;
+    slackDays < 0
+      ? `L/C cutoff breached at ${params.port}: expected gate-out (${turnaroundDays}d) misses the L/C latest shipment deadline by ${overdueDays} ${overdueDays === 1 ? "day" : "days"}. Request a SWIFT MT707 Field 44C amendment (UCP 600 Art. 10) or expedite routing immediately.`
+      : probability >= 60
+        ? `High risk at ${params.port}: expected gate-out (${turnaroundDays}d) threatens free storage. Act within 24 hours.`
+        : probability >= 35
+          ? `Moderate risk at ${params.port}: ${turnaroundDays}-day expected dwell. Pre-clear Bill of Entry and monitor daily.`
+          : `Low risk at ${params.port}: ${turnaroundDays}-day expected turnaround clears comfortably inside free storage.`;
 
   const timeline = [
     {
