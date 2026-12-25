@@ -39,12 +39,26 @@ function handleSingleUpload(req: Request, res: Response, next: NextFunction): vo
 export const documentsRouter = Router();
 
 const GUEST_MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-const ALLOWED_UPLOAD_EXTENSIONS = new Set([".pdf", ".docx", ".txt", ".csv", ".mt700", ".swift"]);
+const ALLOWED_UPLOAD_EXTENSIONS = new Set([
+  ".pdf",
+  ".docx",
+  ".txt",
+  ".csv",
+  ".mt700",
+  ".swift",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+]);
 const ALLOWED_UPLOAD_MIMES = new Set([
   "application/pdf",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "text/plain",
   "text/csv",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
   "application/octet-stream",
 ]);
 
