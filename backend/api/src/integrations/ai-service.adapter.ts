@@ -749,6 +749,11 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           if (extracted.length >= 15) {
             return extracted;
           }
+        } else {
+          logger.warn(
+            { model, status: res.status, body: res.text.slice(0, 200), fileName: params.fileName },
+            "Vision OCR model returned non-200",
+          );
         }
       } catch (err) {
         logger.warn({ err, model, fileName: params.fileName }, "Vision OCR attempt failed");
