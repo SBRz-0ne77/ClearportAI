@@ -341,9 +341,19 @@ export const aiChatMessageSchema = z.object({
 });
 export type AiChatMessage = z.infer<typeof aiChatMessageSchema>;
 
+export const aiChatAttachmentSchema = z.object({
+  fileName: z.string().trim().min(1).max(200),
+  documentType: z.string().trim().max(120).optional(),
+  extractedText: z.string().max(60_000),
+  pages: z.number().int().positive().max(500).optional(),
+  needsOcr: z.boolean().optional(),
+});
+export type AiChatAttachment = z.infer<typeof aiChatAttachmentSchema>;
+
 export const aiChatRequestSchema = z.object({
   agentId: agentIdSchema,
   messages: z.array(aiChatMessageSchema).min(1).max(30),
+  attachments: z.array(aiChatAttachmentSchema).max(5).optional(),
   context: z
     .object({
       route: z.string().max(160).optional(),

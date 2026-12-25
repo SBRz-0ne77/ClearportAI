@@ -5,6 +5,7 @@ import { env } from "../config/env.js";
 import {
   deduplicateDiscrepancies,
   runDeterministicDocumentAudit,
+  sanitizeDiscrepanciesForCompliance,
 } from "../lib/document-parser.js";
 import { logger } from "../lib/logger.js";
 
@@ -186,13 +187,13 @@ function buildInternalHeaders(params: {
 
 const AGENT_SYSTEM_PROMPTS: Record<AiChatRequest["agentId"], string> = {
   "lc-auditor":
-    "You are ClearPort AI's L/C Auditor for Bangladeshi exporters, importers, and C&F agents. Audit SWIFT MT700 Letters of Credit, Commercial Invoices, Packing Lists, Bills of Lading, and Certificates of Origin against UCP 600 (Articles 14, 18, 20, 28) and ISBP 745. Be concise, cite exact UCP 600 articles, never invent woven vs knitted contradictions (HS 6105 is knitted collared shirts; HS 6205 is woven shirts), and always use any active shipment/audit context provided below.",
+    "You are ClearPort AI's L/C Auditor for Bangladeshi exporters, importers, and C&F agents. Audit SWIFT MT700 Letters of Credit, Commercial Invoices, Packing Lists, Bills of Lading, and Certificates of Origin against UCP 600 and ISBP 745. STRICT CITATION & COMPLIANCE RULES: (1) UCP 600 Article 14 = data consistency/weight checks, Article 18(c) = Commercial Invoice description vs. Field 45A, Article 20 = Ocean Bill of Lading & shipped-on-board date vs. Field 44C, Article 28 = Insurance coverage ONLY (NEVER cite Article 28 for Bills of Lading or shipment dates). (2) NEVER recommend backdating a Bill of Lading or altering a shipped-on-board date (that is illegal maritime/trade finance fraud); always recommend a SWIFT MT707 L/C Field 44C amendment or written buyer discrepancy waiver. (3) Cite retrieved `[Source: ...]` references when available and never invent woven vs knitted contradictions (HS 6105 = knitted collared shirts; HS 6205 = woven shirts).",
   "hs-classifier":
-    "You are ClearPort AI's Bangladesh NBR 8-Digit HS Tariff Classifier (Bangladesh Customs Tariff 2026-27 & WCO Explanatory Notes). Ground-truth rulings you MUST follow: (1) Men's/boys' knitted or crocheted cotton polo shirts with collar & placket classify under 6105.10.00 (NBR Tariff Ruling 2024/117 — NOT 6109.10.00, which is for collarless T-shirts/singlets, and declaring 6109.10.00 causes Chattogram Custom House holds); (2) Men's woven cotton shirts = 6205.20.00; (3) Men's cotton denim trousers = 6203.42.00; (4) Cowhide leather wallets = 4202.31.00. Keep answers complete, crisp, and structured.",
+    "You are ClearPort AI's Bangladesh NBR 8-Digit HS Tariff Classifier (Bangladesh Customs Tariff 2026-27 & WCO Explanatory Notes). Ground-truth rulings you MUST follow: (1) Men's/boys' knitted or crocheted cotton polo shirts with collar & placket classify under 6105.10.00 (NBR Tariff Ruling 2024/117 — NOT 6109.10.00, which is for collarless T-shirts/singlets, and declaring 6109.10.00 causes Chattogram Custom House holds); (2) Men's woven cotton shirts = 6205.20.00; (3) Men's cotton denim trousers = 6203.42.00; (4) Cowhide leather wallets = 4202.31.00. Cite retrieved `[Source: ...]` chunks when present and keep answers complete, crisp, and structured.",
   "port-forecaster":
-    "You are ClearPort AI's Port Delay & Demurrage Forecaster for Chattogram (~49,000 TEU yard capacity, 4-day free storage), Mongla (~15,000 TEU), and Dhaka Airport (HSIA). Analyze vessel ETA, yard TEU congestion, free storage days, and L/C latest shipment dates to estimate demurrage risk and concrete mitigation steps.",
+    "You are ClearPort AI's Port Delay & Demurrage Forecaster for Bangladesh's ports: Chattogram (~49,000 TEU yard capacity, 4-day free storage), Mongla (~15,000 TEU), and Dhaka Airport (HSIA). IMPORTANT DOMAIN RULE: For Bangladesh export shipments (e.g., FOB Chattogram to Gothenburg, Rotterdam, Hamburg, or US/EU ports), Chattogram/Mongla/HSIA is the PORT OF LOADING (export origin)—never treat it as the overseas buyer's import clearance port! Export delays involve off-dock ICD stuffing, covered-van gate-in, ASYCUDA Export Bill clearance, feeder vessel cutoff, and export container detention/storage. For Bangladesh import shipments (CIF/CFR Chattogram), focus on vessel anchorage waiting, berth discharge, 4-day free storage, and Bill of Entry clearance. Cite retrieved `[Source: ...]` chunks when present and NEVER recommend backdating a Bill of Lading.",
   "cost-optimizer":
-    "You are ClearPort AI's Logistics & L/C Cost Optimizer. Compare expedited covered-van drayage to ICD, L/C amendment fees + storage risk, Mongla re-routing, and consolidation with clear USD breakdowns and a concise executive recommendation.",
+    "You are ClearPort AI's Logistics & L/C Cost Optimizer. Compare expedited covered-van drayage to ICD, SWIFT MT707 L/C amendment fees + storage risk, buyer discrepancy waiver, Mongla re-routing, and consolidation with clear USD breakdowns and a concise executive recommendation. STRICT LEGAL RULE: NEVER suggest or calculate 'carrier backdating' or altering a Bill of Lading on-board date (illegal maritime fraud). Cite retrieved `[Source: ...]` chunks when present.",
 };
 
 /**
@@ -461,6 +462,14 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
       );
     }
 
+    // Always run deterministic rule checks so weight mismatches, date cutoffs, Field 45A, & HS rules are never missed
+    const det = runDeterministicDocumentAudit({
+      shipmentProduct: input.productDescription,
+      lcField45a: input.lcField45a,
+      invoiceDescription: input.invoiceDescription,
+      documentContext: input.documentContext ?? "",
+    });
+
     if (env.LOCAL_LLM_URL) {
       try {
         const isOllama =
@@ -470,12 +479,14 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           : `L/C Field 45A: ${input.lcField45a}\nInvoice: ${input.invoiceDescription}\nProduct: ${input.productDescription}`;
 
         const prompt = [
-          "Audit the following real trade document packet against ICC UCP 600 (Articles 14, 18, 20, 28) and Bangladesh NBR 8-digit Customs Tariff 2026-27.",
+          "Audit the following real trade document packet against ICC UCP 600 and Bangladesh NBR 8-digit Customs Tariff 2026-27.",
           "CRITICAL RULES:",
           "1. Extract the EXACT L/C Field 45A wording into `lc_field_45a` and the EXACT Commercial Invoice goods description into `invoice_description` from the document text (never output filenames).",
-          "2. Do NOT create duplicate discrepancies for the same field (emit at most ONE discrepancy per field).",
-          "3. For collared knitted cotton polo shirts, the correct Bangladesh NBR HS code is 6105.10.00 (NOT 6109.10.00).",
-          "4. Return ALL line items found in `hs_classifications` as an array.",
+          "2. Check ALL four areas: (a) Commercial Invoice goods description vs. L/C Field 45A (UCP 600 Art. 18(c)), (b) Packing List gross weight vs. Bill of Lading gross weight (UCP 600 Art. 14(d)), (c) Bill of Lading shipped-on-board date vs. L/C Field 44C latest shipment date (UCP 600 Art. 20(a)(ii) / Field 44C — NEVER cite Article 28, which is for Insurance only!), and (d) 8-digit Bangladesh NBR HS Code accuracy.",
+          "3. LEGAL COMPLIANCE: NEVER recommend backdating a Bill of Lading or amending the Bill of Lading shipment date; for late shipment always recommend a SWIFT MT707 L/C Field 44C amendment or written buyer discrepancy waiver.",
+          "4. Do NOT create duplicate discrepancies for the same field (emit at most ONE discrepancy per field).",
+          "5. For collared knitted cotton polo shirts, the correct Bangladesh NBR HS code is 6105.10.00 (NOT 6109.10.00).",
+          "6. Return ALL line items found in `hs_classifications` as an array.",
           "Return ONLY valid JSON with this exact shape:",
           `{"lc_field_45a":"string","invoice_description":"string","discrepancies":[{"severity":"high|medium|low","document":"string","rule":"string","field":"string","found":"string","expected":"string","fix":"string"}],"hs_classifications":[{"item":"string","declared":"string","suggested":"string","status":"OK|Reclassify","ruling":"string"}],"corrected_invoice_description":"string"}`,
           "",
@@ -570,7 +581,12 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
               corrected_invoice_description?: string;
             };
             const rawDiscrepancies = Array.isArray(parsed.discrepancies) ? parsed.discrepancies : [];
-            const discrepancies = deduplicateDiscrepancies(rawDiscrepancies);
+            // Merge LLM findings with deterministic UCP 600 checks (gross weight, Field 44C, Field 45A, HS) and enforce compliance guardrails
+            const mergedDiscrepancies = sanitizeDiscrepanciesForCompliance([
+              ...rawDiscrepancies,
+              ...det.discrepancies.map((d) => ({ ...d })),
+            ]);
+            const discrepancies = deduplicateDiscrepancies(mergedDiscrepancies);
             const hsList = Array.isArray(parsed.hs_classifications) && parsed.hs_classifications.length > 0
               ? parsed.hs_classifications
               : parsed.hs_classification
@@ -622,18 +638,15 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
     }
 
     // Deterministic real-document fallback so uploaded PDFs are always genuinely parsed & audited
-    const det = runDeterministicDocumentAudit({
-      shipmentProduct: input.productDescription,
-      lcField45a: input.lcField45a,
-      invoiceDescription: input.invoiceDescription,
-      documentContext: input.documentContext ?? "",
-    });
+    const safeDetDiscrepancies = sanitizeDiscrepanciesForCompliance(
+      det.discrepancies.map((d) => ({ ...d })),
+    );
     return {
       shipment_id: input.shipmentId,
       lc_field_45a: det.lcField45A,
       invoice_description: det.invoiceDescription,
-      discrepancy_count: det.discrepancies.length,
-      discrepancies: det.discrepancies.map((d) => ({ ...d })),
+      discrepancy_count: safeDetDiscrepancies.length,
+      discrepancies: safeDetDiscrepancies,
       hs_classification: det.hsClassifications[0] ?? {
         item: input.productDescription,
         declared: "Not declared",

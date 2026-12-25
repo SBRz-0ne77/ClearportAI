@@ -127,3 +127,71 @@ export async function streamAiChat(
 
   return accumulated;
 }
+
+export interface ExtractedDocumentResponse {
+  fileName: string;
+  mimeType: string;
+  pages: number;
+  needsOcr: boolean;
+  extractedText: string;
+  detectedDocType: string;
+  parserUsed?: string;
+}
+
+const MAX_UPLOAD_BYTES = Math.floor(4.2 * 1024 * 1024);
+
+export async function extractDocumentFile(file: File): Promise<ExtractedDocumentResponse> {
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new ApiClientError(
+      413,
+      "PAYLOAD_TOO_LARGE",
+      `"${file.name}" is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Max upload size is 4.2 MB per PDF.`,
+    );
+  }
+
+  const form = new FormData();
+  form.append("file", file);
+
+  const headers: Record<string, string> = {
+    "X-Request-Id": makeRequestId(),
+  };
+  if (csrfTokenCache) {
+    headers["X-CSRF-Token"] = csrfTokenCache;
+  }
+
+  const res = await fetch(`${API_BASE_URL}/documents/extract`, {
+    method: "POST",
+    headers,
+    credentials: "include",
+    body: form,
+  });
+
+  const rawText = await res.text();
+  let parsed: ApiResponse<ExtractedDocumentResponse> | null = null;
+  try {
+    parsed = rawText ? (JSON.parse(rawText) as ApiResponse<ExtractedDocumentResponse>) : null;
+  } catch {
+    parsed = null;
+  }
+
+  if (!res.ok || !parsed?.success) {
+    if (parsed && !parsed.success) {
+      throw new ApiClientError(
+        res.status,
+        parsed.error.code,
+        parsed.error.message,
+        parsed.error.details,
+        parsed.meta?.requestId,
+      );
+    }
+    throw new ApiClientError(
+      res.status,
+      res.status === 413 ? "PAYLOAD_TOO_LARGE" : "UPLOAD_ERROR",
+      res.status === 413
+        ? `"${file.name}" exceeds the 4.2 MB upload limit.`
+        : `Could not extract "${file.name}" (HTTP ${res.status}).`,
+    );
+  }
+
+  return parsed.data;
+}

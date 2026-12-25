@@ -45,5 +45,6 @@ describe("ClearPort AI Shell & Persistent Assistant", () => {
     expect(screen.getByText("HS Tariff")).toBeInTheDocument();
     expect(screen.getByText("Port Delay")).toBeInTheDocument();
     expect(screen.getByText("Optimizer")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Attach PDF for audit/i })).toBeInTheDocument();
   });
 });

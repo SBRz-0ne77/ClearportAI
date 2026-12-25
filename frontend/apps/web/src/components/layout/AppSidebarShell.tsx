@@ -179,8 +179,8 @@ export function AppSidebarShell({ children }: { children: ReactNode }) {
         )}
       </aside>
 
-      {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+      {/* Main Content Area (bottom clearance on mobile prevents floating ClearPort AI pill from overlapping cards) */}
+      <div className="flex min-w-0 flex-1 flex-col pb-20 md:pb-0">{children}</div>
     </div>
   );
 }

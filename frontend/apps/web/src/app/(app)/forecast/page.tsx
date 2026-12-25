@@ -190,17 +190,23 @@ export default function ForecastPage() {
 
         <div className="rounded-lg border bg-card p-5">
           <p className="font-display font-semibold">Timeline</p>
-          <ol className="mt-4 space-y-4 border-l pl-4">
-            {(result?.timeline ?? []).map((t) => (
-              <li key={`${t.day}-${t.label}`} className="relative">
-                <span className="absolute -left-[21px] top-1.5 size-2.5 rounded-full bg-accent" />
-                <p className="font-mono text-xs text-muted-foreground">
-                  {formatTimelineDate(t.day, t.dateLabel)}
-                </p>
-                <p className="text-sm">{t.label}</p>
-              </li>
-            ))}
-          </ol>
+          {hasValidationErrors ? (
+            <p className="mt-4 text-sm text-muted-foreground">
+              Enter valid ETA, yard congestion, free storage, and L/C cutoff values to compute the port timeline.
+            </p>
+          ) : (
+            <ol className="mt-4 space-y-4 border-l pl-4">
+              {(result?.timeline ?? []).map((t) => (
+                <li key={`${t.day}-${t.label}`} className="relative">
+                  <span className="absolute -left-[21px] top-1.5 size-2.5 rounded-full bg-accent" />
+                  <p className="font-mono text-xs text-muted-foreground">
+                    {formatTimelineDate(t.day, t.dateLabel)}
+                  </p>
+                  <p className="text-sm">{t.label}</p>
+                </li>
+              ))}
+            </ol>
+          )}
         </div>
       </div>
 
