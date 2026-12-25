@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { AuditResultDto, ShipmentDto } from "@clearport/contracts";
-import { apiRequest } from "@/lib/api-client";
+import { API_BASE_URL, apiRequest } from "@/lib/api-client";
 import { COMPETITION_PACKET_PRESETS } from "@/lib/competition-packets";
 import { WorkspaceAuthGate } from "@/components/auth/WorkspaceAuthGate";
 import { PageHeader } from "@/components/shared/RiskBadge";
@@ -62,6 +62,14 @@ function NewAuditContent() {
     stepIndex: number;
     steps: string[];
   } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -79,18 +87,28 @@ function NewAuditContent() {
 
   const extractSingleFile = async (file: File, forcedDocType?: string) => {
     const label = forcedDocType ?? file.name;
+    const maxSoftBytes = 4.2 * 1024 * 1024;
+    if (file.size > maxSoftBytes) {
+      toast.error(
+        `'${file.name}' is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Please upload PDFs under 4.2 MB (Vercel serverless upload limit).`,
+      );
+      return;
+    }
+
     setExtractingDoc(label);
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch("/api/v1/documents/extract", {
+      const res = await fetch(`${API_BASE_URL}/documents/extract`, {
         method: "POST",
         credentials: "include",
         headers: csrfToken ? { "X-CSRF-Token": csrfToken } : undefined,
         body: form,
       });
-      const json = (await res.json()) as {
-        success: boolean;
+
+      const rawBody = await res.text();
+      let json: {
+        success?: boolean;
         data?: {
           fileName: string;
           extractedText: string;
@@ -99,9 +117,19 @@ function NewAuditContent() {
           detectedDocType?: string;
         };
         error?: { message?: string };
-      };
-      if (!res.ok || !json.success || !json.data) {
-        throw new Error(json.error?.message ?? "Failed to extract document text");
+      } | null = null;
+      try {
+        json = JSON.parse(rawBody);
+      } catch {
+        // Non-JSON response (e.g. Vercel 413 Payload Too Large or 504 Gateway Timeout)
+        if (res.status === 413) {
+          throw new Error(`'${file.name}' exceeded the server upload size limit (4.5 MB).`);
+        }
+        throw new Error(`Upload failed (HTTP ${res.status}): ${rawBody.slice(0, 140) || "Unexpected server response"}`);
+      }
+
+      if (!res.ok || !json?.success || !json.data) {
+        throw new Error(json?.error?.message ?? `Failed to extract document text (HTTP ${res.status})`);
       }
 
       const targetSlot =
@@ -121,8 +149,9 @@ function NewAuditContent() {
       }));
 
       if (json.data.needsOcr) {
+        setPreviewDoc(targetSlot);
         toast.warning(
-          `Loaded ${json.data.fileName} into ${targetSlot} — scanned/image PDF detected with limited embedded text.`,
+          `Loaded ${json.data.fileName} into ${targetSlot} — scanned/image PDF detected. You can paste or edit key text below before auditing.`,
         );
       } else {
         toast.success(
@@ -179,28 +208,46 @@ function NewAuditContent() {
       setAuditState({ id: audit.id, stepIndex: audit.stepIndex, steps: audit.steps });
 
       const poll = async () => {
+        let consecutiveErrors = 0;
         for (let attempt = 0; attempt < 90; attempt++) {
           await new Promise((r) => setTimeout(r, 850));
-          const status = await apiRequest<{
-            id: string;
-            status: string;
-            stepIndex: number;
-            steps: string[];
-          }>(`/audits/${encodeURIComponent(audit.id)}/status`);
-
-          setAuditState({ id: status.id, stepIndex: status.stepIndex, steps: status.steps });
-          if (status.status === "completed") {
-            router.push(`/audit/${encodeURIComponent(status.id)}`);
-            return;
-          }
-          if (status.status === "failed") {
-            toast.error("Audit job failed. Please retry.");
-            setAuditState(null);
-            return;
+          if (!mountedRef.current) return;
+          try {
+            const status = await apiRequest<{
+              id: string;
+              status: string;
+              stepIndex: number;
+              steps: string[];
+            }>(`/audits/${encodeURIComponent(audit.id)}/status`);
+            consecutiveErrors = 0;
+            if (!mountedRef.current) return;
+            setAuditState({ id: status.id, stepIndex: status.stepIndex, steps: status.steps });
+            if (status.status === "completed") {
+              router.push(`/audit/${encodeURIComponent(status.id)}`);
+              return;
+            }
+            if (status.status === "failed") {
+              toast.error("Audit job failed. Please retry.");
+              setAuditState(null);
+              return;
+            }
+          } catch (pollErr) {
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 3) {
+              if (mountedRef.current) {
+                toast.error(
+                  pollErr instanceof Error ? pollErr.message : "Lost connection while checking audit status.",
+                );
+                setAuditState(null);
+              }
+              return;
+            }
           }
         }
-        toast.error("Audit timed out. Check the audit status page.");
-        setAuditState(null);
+        if (mountedRef.current) {
+          toast.error("Audit timed out. Check the audit status page.");
+          setAuditState(null);
+        }
       };
       void poll();
     } catch (err) {
@@ -379,9 +426,20 @@ function NewAuditContent() {
                     {isPreviewing ? "Hide extracted text" : "Verify extracted text"}
                   </button>
                   {isPreviewing && (
-                    <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-muted/60 p-2 font-mono text-[11px] leading-relaxed text-foreground">
-                      {doc.extractedText || "(No embedded text detected — scanned PDF)"}
-                    </pre>
+                    <textarea
+                      aria-label={`Extracted text for ${d}`}
+                      rows={5}
+                      value={doc.extractedText}
+                      placeholder="Scanned PDF detected with limited embedded text — paste key L/C Field 45A, invoice lines, or HS codes here if needed…"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFiles((prev) => ({
+                          ...prev,
+                          [d]: { ...doc, extractedText: val, needsOcr: val.trim().length < 20 },
+                        }));
+                      }}
+                      className="mt-2 w-full rounded border bg-muted/60 p-2 font-mono text-[11px] leading-relaxed text-foreground focus:border-accent focus:outline-none"
+                    />
                   )}
                 </div>
               )}

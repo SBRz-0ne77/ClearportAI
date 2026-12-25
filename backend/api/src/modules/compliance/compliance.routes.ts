@@ -29,13 +29,7 @@ complianceRouter.post(
       throw notFound(`Shipment '${targetId ?? "default"}' not found.`);
     }
 
-    await jobQueue.enqueueAudit({
-      auditId: created.dbAuditId,
-      organizationId: orgId,
-      shipmentId: created.dbShipmentId,
-      documentContext: created.documentContext,
-    });
-
+    // Record AUDIT_STARTED before enqueueing so inline/serverless execution keeps chronological audit log order (L1)
     await authRepo.recordAuditLog({
       organizationId: orgId,
       actorEmail: req.sessionUser!.email,
@@ -46,6 +40,13 @@ complianceRouter.post(
         fileCount: req.body.files.length,
         autoCreatedShipment: Boolean(req.body.autoCreateShipment),
       },
+    });
+
+    await jobQueue.enqueueAudit({
+      auditId: created.dbAuditId,
+      organizationId: orgId,
+      shipmentId: created.dbShipmentId,
+      documentContext: created.documentContext,
     });
 
     const finalAudit = process.env.VERCEL

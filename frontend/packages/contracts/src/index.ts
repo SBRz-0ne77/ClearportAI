@@ -84,11 +84,26 @@ export const googleGmailLoginSchema = z.object({
 });
 export type GoogleGmailLoginInput = z.infer<typeof googleGmailLoginSchema>;
 
+const safeDisplayText = (label: string, min: number, max: number) =>
+  z
+    .string()
+    .trim()
+    .min(min, `${label} must be at least ${min} characters`)
+    .max(max)
+    .refine((v) => !/[<>]/.test(v), `${label} cannot contain HTML angle brackets (< or >)`);
+
 export const registerSchema = z.object({
-  name: z.string().trim().min(2, "Name must be at least 2 characters").max(100),
-  organizationName: z.string().trim().min(2, "Organization name is required").max(120),
+  name: safeDisplayText("Name", 2, 100),
+  organizationName: safeDisplayText("Organization name", 2, 120),
   email: z.string().trim().email("Enter a valid email address"),
-  password: z.string().min(8, "Password must be at least 8 characters").max(128),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(128)
+    .refine(
+      (v) => /[A-Za-z]/.test(v) && /[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(v),
+      "Password must include at least one letter and one number or symbol",
+    ),
 });
 export type RegisterInput = z.infer<typeof registerSchema>;
 
@@ -119,7 +134,16 @@ export const createShipmentSchema = z.object({
   eta: z.string().trim().min(2).max(40),
   lcExpiry: z.string().trim().min(2).max(40),
   freeStorageDays: z.coerce.number().int().min(0).max(30).default(4),
-  valueUsd: z.coerce.number().min(0),
+  valueUsd: z.preprocess(
+    (v) => (v === undefined || v === null || v === "" ? undefined : Number(v)),
+    z
+      .number({
+        required_error: "Shipment value (USD) is required",
+        invalid_type_error: "Enter a valid shipment value in USD",
+      })
+      .finite("Enter a valid shipment value in USD")
+      .min(0, "Shipment value must be 0 or greater"),
+  ),
 });
 export type CreateShipmentInput = z.infer<typeof createShipmentSchema>;
 
@@ -341,9 +365,19 @@ export const aiChatMessageSchema = z.object({
 });
 export type AiChatMessage = z.infer<typeof aiChatMessageSchema>;
 
+export const aiChatAttachmentSchema = z.object({
+  fileName: z.string().trim().min(1).max(200),
+  documentType: z.string().trim().max(120).optional(),
+  extractedText: z.string().max(60_000),
+  pages: z.number().int().positive().max(500).optional(),
+  needsOcr: z.boolean().optional(),
+});
+export type AiChatAttachment = z.infer<typeof aiChatAttachmentSchema>;
+
 export const aiChatRequestSchema = z.object({
   agentId: agentIdSchema,
   messages: z.array(aiChatMessageSchema).min(1).max(30),
+  attachments: z.array(aiChatAttachmentSchema).max(5).optional(),
   context: z
     .object({
       route: z.string().max(160).optional(),

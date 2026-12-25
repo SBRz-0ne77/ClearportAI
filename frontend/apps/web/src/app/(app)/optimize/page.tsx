@@ -20,6 +20,8 @@ export default function OptimizePage() {
   const [delayDaysInput, setDelayDaysInput] = useState("4");
   const [dailyStorageInput, setDailyStorageInput] = useState("180");
   const [data, setData] = useState<OptimizationResultDto | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
   const openAssistant = useAssistantStore((s) => s.open);
 
   const amendmentFeeUsd = Number(amendmentFeeInput);
@@ -53,6 +55,7 @@ export default function OptimizePage() {
   useEffect(() => {
     if (hasErrors) return;
     let active = true;
+    setFetchError(null);
     const timer = setTimeout(() => {
       apiRequest<OptimizationResultDto>("/finance/optimize", {
         method: "POST",
@@ -64,15 +67,42 @@ export default function OptimizePage() {
         }),
       })
         .then((res) => {
-          if (active) setData(res);
+          if (active) {
+            setFetchError(null);
+            setData(res);
+          }
         })
-        .catch(() => undefined);
+        .catch((err: unknown) => {
+          if (active) {
+            setFetchError(
+              err instanceof Error ? err.message : "Could not calculate optimization scenarios.",
+            );
+          }
+        });
     }, 150);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [shipmentId, amendmentFeeUsd, delayDays, dailyStorageRiskUsd, hasErrors]);
+  }, [shipmentId, amendmentFeeUsd, delayDays, dailyStorageRiskUsd, hasErrors, retryTick]);
+
+  if (!data && fetchError) {
+    return (
+      <div className="max-w-lg rounded-lg border border-destructive/40 bg-destructive/10 p-5 text-sm text-destructive">
+        <p className="font-medium">Could not load cost optimization scenarios</p>
+        <p className="mt-1 text-xs opacity-90">{fetchError}</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="mt-3"
+          onClick={() => setRetryTick((t) => t + 1)}
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  }
 
   if (!data) {
     return <div className="font-mono text-sm text-muted-foreground">Loading optimization scenarios…</div>;
@@ -85,6 +115,23 @@ export default function OptimizePage() {
           Print summary
         </Button>
       </PageHeader>
+
+      {fetchError && (
+        <div
+          role="alert"
+          className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+        >
+          <span>{fetchError}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setRetryTick((t) => t + 1)}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
 
       <div className="mb-6 grid gap-4 rounded-lg border bg-card p-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>

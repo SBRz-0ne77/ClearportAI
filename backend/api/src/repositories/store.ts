@@ -78,7 +78,7 @@ export const AGENTS: AgentMetaDto[] = [
     shortName: "Port Delay",
     role: "Estimates demurrage and late-shipment risk at Chattogram, Mongla and Dhaka Airport.",
     prompts: [
-      "Vessel ETA Nov 24 at Chattogram outer anchorage, yard congestion 38,000 TEUs, 4-day free time, L/C latest shipment Nov 29. What's the demurrage probability?",
+      "Vessel ETA in 3 days at Chattogram outer anchorage, yard congestion 38,000 TEUs, 4-day free time, L/C latest shipment in 7 days. What's the demurrage probability?",
       "Is Mongla a safer port than Chattogram this week for a 40ft container?",
     ],
   },
@@ -120,6 +120,15 @@ export const AUDIT_PIPELINE_STEPS = [
   "Checking 8-digit HS codes",
   "Drafting corrections",
 ];
+
+function relativeDateLabel(daysFromNow: number, includeYear = false): string {
+  const dt = new Date(Date.now() + daysFromNow * 86_400_000);
+  return dt.toLocaleDateString("en-US", {
+    month: "short",
+    day: "2-digit",
+    ...(includeYear ? { year: "numeric" } : {}),
+  });
+}
 
 export class ClearPortStore {
   public organizations = new Map<string, StoredOrganization>();
@@ -194,8 +203,8 @@ export class ClearPortStore {
         buyer: "Nordvik Retail AB",
         product: "Men's cotton knit polo shirts",
         port: "Chattogram",
-        eta: "Nov 24",
-        lcExpiry: "Nov 29",
+        eta: relativeDateLabel(3),
+        lcExpiry: relativeDateLabel(8),
         docsSummary: "3 discrepancies",
         risk: "high",
         demurrageProbability: 78,
@@ -211,8 +220,8 @@ export class ClearPortStore {
         buyer: "Hanse Textil GmbH",
         product: "Denim trousers, 98% cotton",
         port: "Chattogram",
-        eta: "Nov 26",
-        lcExpiry: "Dec 06",
+        eta: relativeDateLabel(5),
+        lcExpiry: relativeDateLabel(15),
         docsSummary: "1 discrepancy",
         risk: "medium",
         demurrageProbability: 41,
@@ -228,8 +237,8 @@ export class ClearPortStore {
         buyer: "Maple & Co. Inc.",
         product: "Leather wallets",
         port: "Mongla",
-        eta: "Nov 22",
-        lcExpiry: "Dec 10",
+        eta: relativeDateLabel(2),
+        lcExpiry: relativeDateLabel(19),
         docsSummary: "Cleared",
         risk: "low",
         demurrageProbability: 12,
@@ -245,8 +254,8 @@ export class ClearPortStore {
         buyer: "Osaka Living KK",
         product: "Woven cotton bedsheets",
         port: "Chattogram",
-        eta: "Nov 28",
-        lcExpiry: "Dec 02",
+        eta: relativeDateLabel(7),
+        lcExpiry: relativeDateLabel(11),
         docsSummary: "2 discrepancies",
         risk: "medium",
         demurrageProbability: 47,
@@ -262,8 +271,8 @@ export class ClearPortStore {
         buyer: "Medline Pharma Ltd.",
         product: "Paracetamol 500mg tablets",
         port: "Dhaka Airport",
-        eta: "Nov 21",
-        lcExpiry: "Dec 15",
+        eta: relativeDateLabel(1),
+        lcExpiry: relativeDateLabel(24),
         docsSummary: "Cleared",
         risk: "low",
         demurrageProbability: 6,
@@ -279,8 +288,8 @@ export class ClearPortStore {
         buyer: "Alpine Apparel AG",
         product: "Fleece hoodies",
         port: "Chattogram",
-        eta: "Nov 27",
-        lcExpiry: "Dec 09",
+        eta: relativeDateLabel(6),
+        lcExpiry: relativeDateLabel(18),
         docsSummary: "Cleared",
         risk: "low",
         demurrageProbability: 18,
@@ -307,7 +316,102 @@ export class ClearPortStore {
   }
 
   public buildDefaultAudit(s: ShipmentDto): AuditResultDto {
+    if (s.id === "SHP-2408") {
+      return {
+        id: s.id,
+        shipmentId: s.id,
+        buyer: s.buyer,
+        product: s.product,
+        status: "completed",
+        stepIndex: AUDIT_PIPELINE_STEPS.length,
+        steps: [...AUDIT_PIPELINE_STEPS],
+        lcField45A: "MEN'S WOVEN DENIM TROUSERS, 98% COTTON 2% ELASTANE, HS 6203.42.00",
+        invoiceDescription: "Denim trousers, 98% cotton",
+        correctedInvoiceDescription: "MEN'S WOVEN DENIM TROUSERS, 98% COTTON 2% ELASTANE, HS 6203.42.00",
+        correctedDraftApplied: false,
+        humanApproved: false,
+        auditDurationSeconds: 34,
+        estimatedFeesAvoidedUsd: 180,
+        discrepancies: [
+          {
+            id: `${s.id}-d1`,
+            severity: "medium",
+            document: "Commercial Invoice",
+            rule: "UCP 600 Art. 18(c)",
+            field: "Goods description",
+            found: "Denim trousers, 98% cotton",
+            expected: "MEN'S WOVEN DENIM TROUSERS, 98% COTTON 2% ELASTANE, HS 6203.42.00",
+            fix: "Add '2% ELASTANE' and HS 6203.42.00 to match L/C Field 45A.",
+            resolved: false,
+          },
+        ],
+        hsCodes: [
+          {
+            item: "Men's woven denim trousers, 98% cotton",
+            declared: "6203.42.00",
+            suggested: "6203.42.00",
+            status: "OK",
+            ruling: "Matches Bangladesh Customs Tariff 2026-27 Heading 6203.42.00.",
+          },
+        ],
+      };
+    }
+
+    if (s.id === "SHP-2399") {
+      return {
+        id: s.id,
+        shipmentId: s.id,
+        buyer: s.buyer,
+        product: s.product,
+        status: "completed",
+        stepIndex: AUDIT_PIPELINE_STEPS.length,
+        steps: [...AUDIT_PIPELINE_STEPS],
+        lcField45A: "100% COTTON WOVEN BEDSHEETS, 300 TC, HS 6302.31.00",
+        invoiceDescription: "Cotton bedsheets, woven",
+        correctedInvoiceDescription: "100% COTTON WOVEN BEDSHEETS, 300 TC, HS 6302.31.00",
+        correctedDraftApplied: false,
+        humanApproved: false,
+        auditDurationSeconds: 41,
+        estimatedFeesAvoidedUsd: 180,
+        discrepancies: [
+          {
+            id: `${s.id}-d1`,
+            severity: "medium",
+            document: "Commercial Invoice",
+            rule: "UCP 600 Art. 18(c)",
+            field: "Goods description",
+            found: "Cotton bedsheets, woven",
+            expected: "100% COTTON WOVEN BEDSHEETS, 300 TC, HS 6302.31.00",
+            fix: "Include '100% COTTON' and thread count '300 TC' per Field 45A.",
+            resolved: false,
+          },
+          {
+            id: `${s.id}-d2`,
+            severity: "medium",
+            document: "Packing List",
+            rule: "UCP 600 Art. 14(d)",
+            field: "Carton count",
+            found: "412 cartons",
+            expected: "420 cartons (Commercial Invoice)",
+            fix: "Reconcile carton tally across Packing List and Commercial Invoice.",
+            resolved: false,
+          },
+        ],
+        hsCodes: [
+          {
+            item: "Woven cotton bedsheets",
+            declared: "6302.31.00",
+            suggested: "6302.31.00",
+            status: "OK",
+            ruling: "Matches Bangladesh Customs Tariff 2026-27 Heading 6302.31.00.",
+          },
+        ],
+      };
+    }
+
     const isHigh = s.id === "SHP-2411";
+    const cutoffDate = relativeDateLabel(8, true);
+    const lateDate = relativeDateLabel(9, true);
     return {
       id: s.id,
       shipmentId: s.id,
@@ -316,9 +420,15 @@ export class ClearPortStore {
       status: "completed",
       stepIndex: AUDIT_PIPELINE_STEPS.length,
       steps: [...AUDIT_PIPELINE_STEPS],
-      lcField45A: "MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00",
-      invoiceDescription: "Mens cotton polo shirts, knitted",
-      correctedInvoiceDescription: "MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00",
+      lcField45A:
+        s.risk === "low"
+          ? `${s.product.toUpperCase()}`
+          : "MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00",
+      invoiceDescription: s.risk === "low" ? s.product : "Mens cotton polo shirts, knitted",
+      correctedInvoiceDescription:
+        s.risk === "low"
+          ? `${s.product.toUpperCase()}`
+          : "MEN'S 100% COTTON KNITTED POLO SHIRTS, HS 6105.10.00",
       correctedDraftApplied: false,
       humanApproved: s.risk === "low",
       auditDurationSeconds: 38,
@@ -353,11 +463,11 @@ export class ClearPortStore {
                 id: `${s.id}-d3`,
                 severity: "medium",
                 document: "Bill of Lading",
-                rule: "UCP 600 Art. 20",
+                rule: "UCP 600 Art. 20(a)(ii) / Field 44C",
                 field: "Shipment date",
-                found: "Nov 30, 2026",
-                expected: "On or before Nov 29, 2026 (Field 44C)",
-                fix: "Ship earlier or request an L/C amendment.",
+                found: lateDate,
+                expected: `On or before ${cutoffDate} (Field 44C)`,
+                fix: "Request a SWIFT MT707 L/C Field 44C amendment or buyer discrepancy waiver (never backdate a B/L).",
                 resolved: false,
               },
             ],

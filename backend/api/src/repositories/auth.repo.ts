@@ -12,12 +12,14 @@ function hashToken(rawToken: string): string {
 }
 
 function computeInitials(name: string): string {
-  return name
+  const initials = name
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((p) => p[0]?.toUpperCase() ?? "")
     .join("");
+  return initials || "CP";
 }
 
 export interface AuthSessionResult {
