@@ -38,6 +38,7 @@ const AGENTS: AgentMetaDto[] = [
     prompts: [
       'My L/C Field 45A says "MEN\'S 100% COTTON KNITTED POLO SHIRTS" but the invoice says "Mens cotton polo shirts, knitted". Will the bank reject it? Rewrite the invoice line.',
       "Packing list gross weight is 4,820 kg but the B/L shows 4,280 kg. Which UCP 600 article applies and what should I fix?",
+      "চট্টগ্রাম বন্দর থেকে গার্মেন্টস রপ্তানির জন্য কোন কোন কাগজপত্র ও UCP 600 নিয়ম মানতে হয়?",
     ],
   },
   {
@@ -56,7 +57,7 @@ const AGENTS: AgentMetaDto[] = [
     shortName: "Port Delay",
     role: "Estimates demurrage and late-shipment risk at Chattogram, Mongla and Dhaka Airport.",
     prompts: [
-      "Vessel ETA Nov 24 at Chattogram outer anchorage, yard congestion 38,000 TEUs, 4-day free time, L/C latest shipment Nov 29. What's the demurrage probability?",
+      "Vessel ETA in 3 days at Chattogram outer anchorage, yard congestion 38,000 TEUs, 4-day free time, L/C latest shipment in 7 days. What's the demurrage probability?",
       "Is Mongla a safer port than Chattogram this week for a 40ft container?",
     ],
   },

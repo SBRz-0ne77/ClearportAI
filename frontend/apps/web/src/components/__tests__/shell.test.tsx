@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { AppSidebarShell } from "@/components/layout/AppSidebarShell";
 import { GlobalAIAssistant } from "@/components/assistant/GlobalAIAssistant";
 import { LandingNavBar } from "@/components/landing/LandingNavBar";
+import { useSidebarStore } from "@/stores/use-sidebar-store";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/",
@@ -46,5 +47,23 @@ describe("ClearPort AI Shell & Persistent Assistant", () => {
     expect(screen.getByText("Port Delay")).toBeInTheDocument();
     expect(screen.getByText("Optimizer")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Attach PDF for audit/i })).toBeInTheDocument();
+  });
+
+  it("toggles English and Bangla localization cleanly in LandingNavBar and sidebar", () => {
+    useSidebarStore.getState().setIsOpen(true);
+    render(
+      <AppSidebarShell>
+        <LandingNavBar />
+      </AppSidebarShell>,
+    );
+
+    const langBtn = screen.getByRole("button", { name: /Toggle language/i });
+    expect(langBtn).toHaveTextContent("বাংলা");
+    fireEvent.click(langBtn);
+    expect(screen.getByText("ড্যাশবোর্ড")).toBeInTheDocument();
+    expect(screen.getByText("ডকুমেন্ট অডিট")).toBeInTheDocument();
+    expect(screen.getByText("লগইন / সাইন আপ")).toBeInTheDocument();
+    fireEvent.click(langBtn);
+    expect(screen.getByText("Dashboard")).toBeInTheDocument();
   });
 });

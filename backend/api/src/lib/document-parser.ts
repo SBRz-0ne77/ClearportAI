@@ -130,17 +130,22 @@ export interface DeterministicAuditResult {
 }
 
 function sanitizeExtractedPdfText(raw: string): { text: string; needsOcr: boolean } {
-  const cleaned = raw.replace(/\s+/g, " ").trim();
+  // Strip non-printable ASCII control bytes (preserving \t, \n, \r) and Unicode replacement chars
+  const withoutControl = raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD]/g, "");
+  const cleaned = withoutControl.replace(/\s+/g, " ").trim();
   if (cleaned.length < 20) {
     return { text: "", needsOcr: true };
   }
   const symbolNoise = (cleaned.match(/[$<>{}\\|~^`[\]]/g) ?? []).length;
   const noiseRatio = symbolNoise / cleaned.length;
+  const nonSpace = cleaned.replace(/\s+/g, "");
+  const alphaNumCount = (nonSpace.match(/[A-Za-z0-9\u0980-\u09FF]/g) ?? []).length;
+  const alphaRatio = alphaNumCount / Math.max(1, nonSpace.length);
   const readableWords = (cleaned.match(/[A-Za-z\u0980-\u09FF]{3,}/g) ?? []).length;
-  if (noiseRatio > 0.05 || readableWords < 4) {
+  if (noiseRatio > 0.05 || alphaRatio < 0.35 || readableWords < 4) {
     return { text: "", needsOcr: true };
   }
-  return { text: raw.trim().slice(0, 60_000), needsOcr: false };
+  return { text: withoutControl.trim().slice(0, 60_000), needsOcr: false };
 }
 
 /**

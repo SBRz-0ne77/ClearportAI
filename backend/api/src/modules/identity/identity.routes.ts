@@ -16,7 +16,7 @@ import {
   setSessionCookie,
   verifyCsrf,
 } from "../../middleware/auth.js";
-import { authRateLimiter } from "../../middleware/security.js";
+import { authRateLimiter, demoLoginRateLimiter } from "../../middleware/security.js";
 import { validateBody } from "../../middleware/validate.js";
 import { authRepo } from "../../repositories/auth.repo.js";
 
@@ -81,7 +81,7 @@ identityRouter.post("/login", authRateLimiter, validateBody(loginSchema), async 
   sendSuccess(req, res, { user: sessionUser });
 });
 
-identityRouter.post("/demo-login", authRateLimiter, async (req, res) => {
+identityRouter.post("/demo-login", demoLoginRateLimiter, async (req, res) => {
   const user = await authRepo.findUserByEmail("rahim@meghnaapparels.com");
   if (!user) throw unauthorized("Demo account unavailable");
   const { rawToken, sessionUser } = await authRepo.createSessionForUser({

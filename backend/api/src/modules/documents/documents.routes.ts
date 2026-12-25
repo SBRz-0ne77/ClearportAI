@@ -9,6 +9,7 @@ import { badRequest, HttpError, notFound } from "../../lib/http-error.js";
 import { logger } from "../../lib/logger.js";
 import { sendSuccess } from "../../lib/response.js";
 import { requireAuth, verifyCsrf } from "../../middleware/auth.js";
+import { uploadRateLimiter } from "../../middleware/security.js";
 import { validateBody } from "../../middleware/validate.js";
 import { tradeRepo } from "../../repositories/trade.repo.js";
 
@@ -36,10 +37,34 @@ function handleSingleUpload(req: Request, res: Response, next: NextFunction): vo
 
 export const documentsRouter = Router();
 
-documentsRouter.post("/extract", handleSingleUpload, async (req, res) => {
+const GUEST_MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTENSIONS = new Set([".pdf", ".docx", ".txt", ".csv", ".mt700", ".swift"]);
+const ALLOWED_UPLOAD_MIMES = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "text/plain",
+  "text/csv",
+  "application/octet-stream",
+]);
+
+documentsRouter.post("/extract", uploadRateLimiter, handleSingleUpload, async (req, res) => {
   const file = req.file;
   if (!file) {
     throw badRequest("No file uploaded. Attach a PDF, DOCX, TXT, or CSV file in the 'file' field.");
+  }
+
+  if (!req.sessionUser && file.size > GUEST_MAX_UPLOAD_BYTES) {
+    throw new HttpError(
+      413,
+      "PAYLOAD_TOO_LARGE",
+      "Guest uploads are limited to 5 MB. Sign in to upload documents up to 25 MB.",
+    );
+  }
+
+  const extMatch = file.originalname.toLowerCase().match(/\.[a-z0-9]+$/);
+  const ext = extMatch?.[0] ?? "";
+  if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext) && !ALLOWED_UPLOAD_MIMES.has(file.mimetype)) {
+    throw badRequest("Unsupported file type. Upload a PDF, DOCX, TXT, or CSV trade document.");
   }
 
   try {

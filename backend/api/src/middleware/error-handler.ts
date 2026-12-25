@@ -41,6 +41,27 @@ export function errorHandler(
     return;
   }
 
+  if (
+    err instanceof SyntaxError &&
+    "status" in err &&
+    (err as { status?: number }).status === 400 &&
+    "body" in err
+  ) {
+    const payload: ApiErrorResponse = {
+      success: false,
+      error: {
+        code: "BAD_REQUEST",
+        message: "Malformed JSON in request body.",
+      },
+      meta: {
+        requestId: req.requestId ?? "unknown",
+        timestamp: new Date().toISOString(),
+      },
+    };
+    res.status(400).json(payload);
+    return;
+  }
+
   logger.error({ err, requestId: req.requestId }, "Unhandled Express error");
 
   const payload: ApiErrorResponse = {

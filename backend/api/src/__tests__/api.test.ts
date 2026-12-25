@@ -428,4 +428,50 @@ describe("ClearPort Express.js 5 API Gateway", () => {
     expect(res.text).toContain("Personal_LC_Invoice.pdf");
     expect(res.text).toContain("6105.10.00");
   });
+
+  it("handles malformed JSON with 400, enforces password/name validation, flags L/C cutoff breaches, and validates optimizer shipments", async () => {
+    const badJson = await request(app)
+      .post("/api/v1/auth/login")
+      .set("Content-Type", "application/json")
+      .send("{invalid-json");
+    expect(badJson.status).toBe(400);
+    expect(badJson.body.error.code).toBe("BAD_REQUEST");
+
+    const weakReg = await request(app).post("/api/v1/auth/register").send({
+      name: "<script>alert(1)</script>",
+      organizationName: "Safe Org",
+      email: "weakcheck@example.com",
+      password: "aaaaaaaa",
+    });
+    expect(weakReg.status).toBe(400);
+
+    const breached = await request(app).post("/api/v1/ports/forecast").send({
+      port: "Mongla",
+      vesselEtaDay: 26,
+      yardTeu: 14000,
+      freeStorageDays: 3,
+      lcLatestShipmentDay: 5,
+    });
+    expect(breached.status).toBe(200);
+    expect(breached.body.data.slackDays).toBeLessThan(0);
+    expect(breached.body.data.advisory).toMatch(/cutoff breached/i);
+    expect(breached.body.data.advisory).toMatch(/MT707/i);
+
+    const agent = request.agent(app);
+    await agent
+      .post("/api/v1/auth/login")
+      .send({ email: "rahim@meghnaapparels.com", password: "ClearPort2026!" });
+    const missingOpt = await agent
+      .post("/api/v1/finance/optimize")
+      .send({ shipmentId: "SHP-DOES-NOT-EXIST" });
+    expect(missingOpt.status).toBe(404);
+
+    const monglaOpt = await agent
+      .post("/api/v1/finance/optimize")
+      .send({ shipmentId: "SHP-2402" });
+    expect(monglaOpt.status).toBe(200);
+    expect(monglaOpt.body.data.port).toBe("Mongla");
+    const scenarioNames = (monglaOpt.body.data.scenarios as Array<{ name: string }>).map((s) => s.name);
+    expect(scenarioNames.some((n) => /Re-route via Mongla/i.test(n))).toBe(false);
+  });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { AuditResultDto, ShipmentDto } from "@clearport/contracts";
-import { apiRequest } from "@/lib/api-client";
+import { API_BASE_URL, apiRequest } from "@/lib/api-client";
 import { COMPETITION_PACKET_PRESETS } from "@/lib/competition-packets";
 import { WorkspaceAuthGate } from "@/components/auth/WorkspaceAuthGate";
 import { PageHeader } from "@/components/shared/RiskBadge";
@@ -62,6 +62,14 @@ function NewAuditContent() {
     stepIndex: number;
     steps: string[];
   } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -93,7 +101,7 @@ function NewAuditContent() {
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch("/api/v1/documents/extract", {
+      const res = await fetch(`${API_BASE_URL}/documents/extract`, {
         method: "POST",
         credentials: "include",
         headers: csrfToken ? { "X-CSRF-Token": csrfToken } : undefined,
@@ -202,28 +210,46 @@ function NewAuditContent() {
       setAuditState({ id: audit.id, stepIndex: audit.stepIndex, steps: audit.steps });
 
       const poll = async () => {
+        let consecutiveErrors = 0;
         for (let attempt = 0; attempt < 90; attempt++) {
           await new Promise((r) => setTimeout(r, 850));
-          const status = await apiRequest<{
-            id: string;
-            status: string;
-            stepIndex: number;
-            steps: string[];
-          }>(`/audits/${encodeURIComponent(audit.id)}/status`);
-
-          setAuditState({ id: status.id, stepIndex: status.stepIndex, steps: status.steps });
-          if (status.status === "completed") {
-            router.push(`/audit/${encodeURIComponent(status.id)}`);
-            return;
-          }
-          if (status.status === "failed") {
-            toast.error("Audit job failed. Please retry.");
-            setAuditState(null);
-            return;
+          if (!mountedRef.current) return;
+          try {
+            const status = await apiRequest<{
+              id: string;
+              status: string;
+              stepIndex: number;
+              steps: string[];
+            }>(`/audits/${encodeURIComponent(audit.id)}/status`);
+            consecutiveErrors = 0;
+            if (!mountedRef.current) return;
+            setAuditState({ id: status.id, stepIndex: status.stepIndex, steps: status.steps });
+            if (status.status === "completed") {
+              router.push(`/audit/${encodeURIComponent(status.id)}`);
+              return;
+            }
+            if (status.status === "failed") {
+              toast.error("Audit job failed. Please retry.");
+              setAuditState(null);
+              return;
+            }
+          } catch (pollErr) {
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 3) {
+              if (mountedRef.current) {
+                toast.error(
+                  pollErr instanceof Error ? pollErr.message : "Lost connection while checking audit status.",
+                );
+                setAuditState(null);
+              }
+              return;
+            }
           }
         }
-        toast.error("Audit timed out. Check the audit status page.");
-        setAuditState(null);
+        if (mountedRef.current) {
+          toast.error("Audit timed out. Check the audit status page.");
+          setAuditState(null);
+        }
       };
       void poll();
     } catch (err) {
