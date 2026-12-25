@@ -129,17 +129,52 @@ export interface DeterministicAuditResult {
 }
 
 function sanitizeExtractedPdfText(raw: string): { text: string; needsOcr: boolean } {
-  const cleaned = raw.replace(/\s+/g, " ").trim();
+  // Strip PDF font-encoding control characters (common in Unicode Bangla PDFs) while preserving newlines/tabs
+  const stripped = raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "");
+  const cleaned = stripped.replace(/\s+/g, " ").trim();
   if (cleaned.length < 20) {
     return { text: "", needsOcr: true };
   }
   const symbolNoise = (cleaned.match(/[$<>{}\\|~^`[\]]/g) ?? []).length;
   const noiseRatio = symbolNoise / cleaned.length;
-  const readableWords = (cleaned.match(/[A-Za-z\u0980-\u09FF]{3,}/g) ?? []).length;
-  if (noiseRatio > 0.05 || readableWords < 4) {
+  const readableWords = (cleaned.match(/[A-Za-z\u0980-\u09FF]{2,}/g) ?? []).length;
+  if (noiseRatio > 0.08 || readableWords < 4) {
     return { text: "", needsOcr: true };
   }
-  return { text: raw.trim().slice(0, 60_000), needsOcr: false };
+  return { text: stripped.trim().slice(0, 60_000), needsOcr: false };
+}
+
+/**
+ * Extracts embedded JPEG images (DCTDecode streams) from scanned image-only PDFs
+ * without requiring native canvas/poppler binaries on serverless runtimes.
+ */
+function extractEmbeddedJpegsFromPdf(buffer: Buffer, maxImages = 2): Buffer[] {
+  const images: Buffer[] = [];
+  const soi = Buffer.from([0xff, 0xd8, 0xff]);
+  const eoi = Buffer.from([0xff, 0xd9]);
+  const endstreamMarker = Buffer.from("endstream");
+
+  let searchFrom = 0;
+  while (images.length < maxImages && searchFrom < buffer.length) {
+    const start = buffer.indexOf(soi, searchFrom);
+    if (start === -1) break;
+
+    const streamEnd = buffer.indexOf(endstreamMarker, start + 3);
+    const searchLimit = streamEnd !== -1 ? streamEnd : buffer.length;
+    const end = buffer.lastIndexOf(eoi, searchLimit);
+    if (end <= start) {
+      searchFrom = start + 3;
+      continue;
+    }
+
+    const jpeg = buffer.subarray(start, end + 2);
+    // Skip tiny logos/thumbnails (< 4 KB) and overly large images (> 3.5 MB)
+    if (jpeg.length >= 4_000 && jpeg.length <= 3_500_000) {
+      images.push(Buffer.from(jpeg));
+    }
+    searchFrom = end + 2;
+  }
+  return images;
 }
 
 /**
@@ -352,11 +387,16 @@ export function parseFieldsFromPacketFiles(
   };
 }
 
-export async function extractUploadedDocument(file: {
-  buffer: Buffer;
-  originalname: string;
-  mimetype: string;
-}): Promise<ExtractedUploadedDoc> {
+export async function extractUploadedDocument(
+  file: {
+    buffer: Buffer;
+    originalname: string;
+    mimetype: string;
+  },
+  opts?: {
+    ocrImage?: (base64DataUrl: string) => Promise<string>;
+  },
+): Promise<ExtractedUploadedDoc> {
   let extractedText = "";
   let pages = 1;
   let needsOcr = false;
@@ -366,8 +406,18 @@ export async function extractUploadedDocument(file: {
   const isDocx =
     file.mimetype === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
     lowerName.endsWith(".docx");
+  const isImage =
+    file.mimetype.startsWith("image/") ||
+    /\.(png|jpe?g|webp)$/i.test(lowerName);
 
-  if (isPdf) {
+  if (isImage) {
+    const mime = file.mimetype.startsWith("image/") ? file.mimetype : "image/jpeg";
+    if (opts?.ocrImage && file.buffer.length <= 4_000_000) {
+      const dataUrl = `data:${mime};base64,${file.buffer.toString("base64")}`;
+      extractedText = (await opts.ocrImage(dataUrl)).trim().slice(0, 60_000);
+    }
+    needsOcr = extractedText.length < 15;
+  } else if (isPdf) {
     const PDFParse = getPdfParseClass();
     let parser: InstanceType<PdfParseConstructor> | null = null;
     try {
@@ -380,6 +430,21 @@ export async function extractUploadedDocument(file: {
       pages = parsed.total ?? parsed.pages?.length ?? 1;
     } finally {
       await parser?.destroy().catch(() => {});
+    }
+
+    // If scanned / legacy-Bangla PDF has no readable text, try Vision OCR on embedded JPEG pages
+    if (needsOcr && opts?.ocrImage) {
+      const jpegs = extractEmbeddedJpegsFromPdf(file.buffer, 2);
+      const ocrParts: string[] = [];
+      for (const jpeg of jpegs) {
+        const dataUrl = `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+        const pageText = (await opts.ocrImage(dataUrl)).trim();
+        if (pageText) ocrParts.push(pageText);
+      }
+      if (ocrParts.length > 0) {
+        extractedText = ocrParts.join("\n\n").slice(0, 60_000);
+        needsOcr = false;
+      }
     }
   } else if (isDocx) {
     extractedText = extractDocxText(file.buffer);
@@ -587,7 +652,7 @@ export function runDeterministicDocumentAudit(params: {
   }
 
   const hsClassifications = classifyHsDeterministic(
-    `${params.shipmentProduct}\n${text}`,
+    text.length > 20 ? text : params.shipmentProduct,
     parsed.declaredHsCodes,
   );
 

@@ -70,8 +70,6 @@ function NewAuditContent() {
         setShipments(res.shipments);
         if (initialShipmentParam) {
           setSelectedShipmentId(initialShipmentParam);
-        } else if (res.shipments[0]) {
-          setSelectedShipmentId(res.shipments[0].shipmentReference);
         } else {
           setSelectedShipmentId(AUTO_CREATE_VALUE);
         }
@@ -287,10 +285,10 @@ function NewAuditContent() {
       >
         <FolderUp className="size-7 text-accent" />
         <p className="mt-2 text-sm font-medium">
-          Drop multiple PDFs, DOCX, or TXT files here — ClearPort AI auto-classifies each slot
+          Drop PDFs, DOCX, TXT, or scanned Bangla/English images — ClearPort AI auto-extracts & classifies each slot
         </p>
         <p className="mt-1 text-xs text-muted-foreground">
-          Supports SWIFT MT700 L/C, Commercial Invoice, Packing List, Bill of Lading, Certificate of Origin, and official BD Port/NBR Circulars
+          Supports SWIFT MT700 L/C, Commercial Invoice, Packing List, Bill of Lading, Certificate of Origin, and Bangla/English BD Port & NBR Circulars (with Vision OCR)
         </p>
         <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-md border bg-background px-3.5 py-1.5 text-xs font-medium hover:border-accent">
           <Upload className="size-3.5" />
@@ -298,7 +296,7 @@ function NewAuditContent() {
           <input
             type="file"
             multiple
-            accept=".pdf,.txt,.csv,.docx,.json"
+            accept=".pdf,.txt,.csv,.docx,.json,.png,.jpg,.jpeg,.webp"
             className="hidden"
             onChange={(e) => {
               if (e.target.files?.length) void handleBulkFiles(e.target.files);
@@ -343,7 +341,7 @@ function NewAuditContent() {
               <label className="flex cursor-pointer items-center gap-3">
                 <input
                   type="file"
-                  accept=".pdf,.txt,.csv,.docx,.json"
+                  accept=".pdf,.txt,.csv,.docx,.json,.png,.jpg,.jpeg,.webp"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];

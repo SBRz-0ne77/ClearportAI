@@ -470,13 +470,15 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
           : `L/C Field 45A: ${input.lcField45a}\nInvoice: ${input.invoiceDescription}\nProduct: ${input.productDescription}`;
 
         const prompt = [
-          "Audit the following real trade document packet against ICC UCP 600 (Articles 14, 18, 20, 28) and Bangladesh NBR 8-digit Customs Tariff 2026-27.",
+          "Audit the following REAL uploaded document packet against ICC UCP 600 (Articles 14, 18, 20, 28), ISBP 745, and Bangladesh NBR 8-digit Customs Tariff 2026-27.",
+          "The uploaded document may be in English, Bengali (Bangla / বাংলা), or bilingual — read and understand Bengali/Bangla text natively and produce clear English output (quoting key Bangla memo numbers/terms where helpful).",
           "CRITICAL RULES:",
-          "1. Extract the EXACT L/C Field 45A wording into `lc_field_45a` and the EXACT Commercial Invoice goods description into `invoice_description` from the document text (never output filenames).",
-          "2. Do NOT create duplicate discrepancies for the same field (emit at most ONE discrepancy per field).",
-          "3. For collared knitted cotton polo shirts, the correct Bangladesh NBR HS code is 6105.10.00 (NOT 6109.10.00).",
-          "4. Return ALL line items found in `hs_classifications` as an array.",
-          "Return ONLY valid JSON with this exact shape:",
+          "1. Base your ENTIRE output strictly on the Document Content below. NEVER invent 'polo shirts', 'NordicWear', or sample data that does not appear in the document.",
+          "2. If this is an L/C + Commercial Invoice packet, extract the EXACT L/C Field 45A wording into `lc_field_45a` and the EXACT Invoice goods description into `invoice_description`, and flag real UCP 600 / HS discrepancies.",
+          "3. If this is a Bangladesh Port Authority (CPA/MPA/PPA), NBR Customs, EPB circular, notice, or single non-L/C document, summarize its real subject, memo/circular number, authority, and dates in `lc_field_45a` and `invoice_description`, list any genuine compliance takeaways or missing trade documents in `discrepancies`, and leave `hs_classifications` empty (`[]`) unless actual goods/HS codes appear in the document.",
+          "4. Do NOT emit duplicate discrepancies for the same field (at most ONE discrepancy per field).",
+          "5. Only classify HS codes for goods explicitly mentioned in the document (note: if collared knitted cotton polo shirts ARE in the document, NBR HS code is 6105.10.00, not 6109.10.00).",
+          "Return ONLY a single raw JSON object (no markdown fences, no commentary) with this exact shape:",
           `{"lc_field_45a":"string","invoice_description":"string","discrepancies":[{"severity":"high|medium|low","document":"string","rule":"string","field":"string","found":"string","expected":"string","fix":"string"}],"hs_classifications":[{"item":"string","declared":"string","suggested":"string","status":"OK|Reclassify","ruling":"string"}],"corrected_invoice_description":"string"}`,
           "",
           "Document Content:",
@@ -510,7 +512,7 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
                       {
                         role: "system",
                         content:
-                          "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON with no duplicates.",
+                          "You are ClearPort AI's bilingual (English & Bengali/Bangla) UCP 600 and Bangladesh Customs auditor. Output strictly valid JSON with no duplicates and never invent sample goods.",
                       },
                       { role: "user", content: prompt },
                     ],
@@ -520,12 +522,11 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
                     stream: false,
                     temperature: 0.1,
                     max_completion_tokens: 3072,
-                    response_format: { type: "json_object" },
                     messages: [
                       {
                         role: "system",
                         content:
-                          "You are ClearPort AI's UCP 600 and Bangladesh Customs HS Code auditor. Output strictly valid JSON with no duplicates.",
+                          "You are ClearPort AI's bilingual (English & Bengali/Bangla) UCP 600 and Bangladesh Customs auditor. Output strictly valid raw JSON with no duplicates and never invent sample goods.",
                       },
                       { role: "user", content: prompt },
                     ],
@@ -537,7 +538,13 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
             break;
           }
           const nextModel = auditModels[idx + 1];
-          if (nextModel && (llmRes.status === 429 || llmRes.status >= 500 || llmRes.status === 404)) {
+          if (
+            nextModel &&
+            (llmRes.status === 400 ||
+              llmRes.status === 404 ||
+              llmRes.status === 429 ||
+              llmRes.status >= 500)
+          ) {
             logger.warn(
               { failedModel: activeModel, status: llmRes.status, nextModel, requestId: input.requestId },
               "Audit LLM model unavailable/rate-limited — switching to fallback model",
@@ -552,7 +559,8 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
             message?: { content?: string };
             choices?: Array<{ message?: { content?: string } }>;
           };
-          const content = raw.message?.content ?? raw.choices?.[0]?.message?.content ?? "";
+          const rawContent = raw.message?.content ?? raw.choices?.[0]?.message?.content ?? "";
+          const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
           const jsonMatch = content.match(/\{[\s\S]*\}/);
           if (jsonMatch) {
             const parsed = JSON.parse(jsonMatch[0]) as {
@@ -646,6 +654,71 @@ export class InternalAiServiceAdapter implements IInternalAiAdapter {
       requires_human_approval: true,
       approval_reason: "Human-in-the-loop review required before bank presentation.",
     };
+  }
+
+  /**
+   * Uses Groq's free multimodal Vision model to OCR scanned Bangla & English trade/port documents.
+   */
+  async ocrImageWithVision(params: { base64DataUrl: string; fileName: string }): Promise<string> {
+    if (!env.LOCAL_LLM_URL || !env.LOCAL_LLM_API_KEY) return "";
+    const isOllama =
+      env.LOCAL_LLM_URL.includes(":11434") || env.LOCAL_LLM_URL.includes("ollama");
+    if (isOllama) return "";
+
+    const visionModels = [
+      "meta-llama/llama-4-scout-17b-16e-instruct",
+      "meta-llama/llama-4-maverick-17b-128e-instruct",
+    ];
+    const url = `${env.LOCAL_LLM_URL.replace(/\/$/, "")}/chat/completions`;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${env.LOCAL_LLM_API_KEY}`,
+    };
+
+    for (const model of visionModels) {
+      try {
+        const res = await postHttpJson({
+          url,
+          headers,
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            max_completion_tokens: 2048,
+            messages: [
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "text",
+                    text:
+                      "Extract ALL readable text verbatim from this document image (it may be in Bengali/Bangla, English, or both). " +
+                      "Preserve headings, memo/circular numbers, dates, table values, L/C fields, weights, and HS codes. " +
+                      "If the document is in Bangla, output the original Unicode Bangla text followed by a brief clear English translation of the key points.",
+                  },
+                  {
+                    type: "image_url",
+                    image_url: { url: params.base64DataUrl },
+                  },
+                ],
+              },
+            ],
+          }),
+        });
+
+        if (res.status >= 200 && res.status < 300) {
+          const parsed = JSON.parse(res.text) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const extracted = parsed.choices?.[0]?.message?.content?.trim() ?? "";
+          if (extracted.length >= 15) {
+            return extracted;
+          }
+        }
+      } catch (err) {
+        logger.warn({ err, model, fileName: params.fileName }, "Vision OCR attempt failed");
+      }
+    }
+    return "";
   }
 
   private buildDomainGroundedReply(req: AiChatRequest, auditContext?: string): string {
